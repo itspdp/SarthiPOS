@@ -21,14 +21,22 @@ import {
   increment,
   serverTimestamp
 } from "./firebase.js";
+import {
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 import { SHOP_PRESETS, getPreset } from "./presets.js";
 import { getLang, setLang, t } from "./i18n.js";
 import {
+  parseDiscountPresets,
   buildStampedFilename,
   getDefaultInvoiceConfig,
   buildInvoiceHTML,
   downloadInvoicePDF,
   shareInvoiceWhatsApp,
+  downloadDailyReportPDF,
   printInvoice
 } from "./invoice.js";
 
@@ -84,11 +92,11 @@ function showToast(msg, isError = false) {
 }
 
 function getActiveShopName() {
-  return (
-    state.invoiceConfig?.shopName ||
-    state.profile?.shopName ||
-    "SarthiPOS"
-  );
+  return state.invoiceConfig?.shopName || state.profile?.shopName || "SarthiPOS";
+}
+
+function getActiveDiscountPresets() {
+  return parseDiscountPresets(state.invoiceConfig?.discountPresets);
 }
 
 // ---------- APP STATE ----------
@@ -96,8 +104,10 @@ const state = {
   user: null,
   activeSessionUid: null,
   pendingSignup: null,
+  pendingGoogleUser: null,
   authMode: "login",
   selectedPreset: "kirana",
+  googleSelectedPreset: "kirana",
   profile: null,
   taxonomy: { groups: {} },
   invoiceConfig: getDefaultInvoiceConfig(),
@@ -110,7 +120,8 @@ const state = {
   manageSearch: "",
   // cart[itemId] = { qty, discountType: "percent"|"amount", discountVal: number, isAutoAmount: boolean }
   cart: {},
-  billDiscount: { type: "percent", val: 0, overrideItemDiscounts: false },
+  // Default: single discount mode ON (overrideItemDiscounts = true when bill discount > 0)
+  billDiscount: { type: "percent", val: 0, overrideItemDiscounts: true },
   paymentMode: "Cash",
   activeInvoiceSale: null,
   lastTappedItemId: null,
@@ -139,7 +150,14 @@ function createInitialCartEntry(item, qty) {
 }
 
 function computeCartBreakdown() {
-  const overrideItemDiscounts = Boolean(state.billDiscount.overrideItemDiscounts);
+  const billType = state.billDiscount.type === "amount" ? "amount" : "percent";
+  let billVal = Math.max(0, round2(state.billDiscount.val || 0));
+  if (billType === "percent") billVal = Math.min(100, billVal);
+
+  const hasBillDiscount = billVal > 0;
+  // IMPORTANT: Single-discount override ONLY suspends item discounts when an overall bill discount (>0) is actually entered!
+  const effectiveOverride = hasBillDiscount && Boolean(state.billDiscount.overrideItemDiscounts);
+
   const lines = [];
   let markedSubtotal = 0;
   let itemDiscountTotal = 0;
@@ -153,16 +171,16 @@ function computeCartBreakdown() {
     const minPrice = safeMoney(item.minPrice || 0);
     const lineMrp = round2(mrp * qty);
 
-    let discountType = entry.discountType === "amount" ? "amount" : "percent";
-    let discountVal = Math.max(0, round2(entry.discountVal || 0));
-    let discountAmount = 0;
+    const discountType = entry.discountType === "amount" ? "amount" : "percent";
+    let rawDiscountVal = Math.max(0, round2(entry.discountVal || 0));
+    if (discountType === "percent") rawDiscountVal = Math.min(100, rawDiscountVal);
 
-    if (!overrideItemDiscounts && discountVal > 0) {
+    let discountAmount = 0;
+    if (!effectiveOverride && rawDiscountVal > 0) {
       if (discountType === "percent") {
-        discountVal = Math.min(100, discountVal);
-        discountAmount = round2((lineMrp * discountVal) / 100);
+        discountAmount = round2((lineMrp * rawDiscountVal) / 100);
       } else {
-        discountAmount = round2(Math.min(lineMrp, discountVal));
+        discountAmount = round2(Math.min(lineMrp, rawDiscountVal));
       }
     }
 
@@ -178,22 +196,21 @@ function computeCartBreakdown() {
       minPrice,
       lineMrp,
       discountType,
-      discountVal: overrideItemDiscounts ? 0 : discountVal,
+      rawDiscountVal,
+      discountVal: effectiveOverride ? 0 : rawDiscountVal,
       discountAmount,
       afterItemDisc,
       effectiveUnitPrice: qty > 0 ? round2(afterItemDisc / qty) : mrp,
-      belowMinWarning: false
+      belowMinWarning: false,
+      doubleDiscountWarning: false
     });
   }
 
   const subtotalAfterItemDisc = round2(Math.max(0, markedSubtotal - itemDiscountTotal));
-  const billType = state.billDiscount.type === "amount" ? "amount" : "percent";
-  let billVal = Math.max(0, round2(state.billDiscount.val || 0));
   let billDiscountAmount = 0;
 
-  if (billVal > 0 && subtotalAfterItemDisc > 0) {
+  if (hasBillDiscount && subtotalAfterItemDisc > 0) {
     if (billType === "percent") {
-      billVal = Math.min(100, billVal);
       billDiscountAmount = round2((subtotalAfterItemDisc * billVal) / 100);
     } else {
       billDiscountAmount = round2(Math.min(subtotalAfterItemDisc, billVal));
@@ -203,8 +220,9 @@ function computeCartBreakdown() {
   const grandTotal = round2(Math.max(0, subtotalAfterItemDisc - billDiscountAmount));
   const totalDiscount = round2(itemDiscountTotal + billDiscountAmount);
 
-  // Prorate overall bill discount to check true effective net unit price against Minimum Selling Price
   let belowMinCount = 0;
+  let doubleDiscountCount = 0;
+
   for (const line of lines) {
     const shareOfBillDisc =
       subtotalAfterItemDisc > 0 && billDiscountAmount > 0
@@ -213,7 +231,10 @@ function computeCartBreakdown() {
     const effectiveLineNet = Math.max(0, line.afterItemDisc - shareOfBillDisc);
     line.effectiveUnitPrice = line.qty > 0 ? round2(effectiveLineNet / line.qty) : line.mrp;
     line.belowMinWarning = line.minPrice > 0 && line.effectiveUnitPrice < line.minPrice;
+    line.doubleDiscountWarning = line.discountAmount > 0.005 && billDiscountAmount > 0.005;
+
     if (line.belowMinWarning) belowMinCount += 1;
+    if (line.doubleDiscountWarning) doubleDiscountCount += 1;
   }
 
   return {
@@ -224,10 +245,11 @@ function computeCartBreakdown() {
     billDiscountType: billType,
     billDiscountVal: billVal,
     billDiscountAmount,
-    overrideItemDiscounts,
+    overrideItemDiscounts: effectiveOverride,
     totalDiscount,
     grandTotal,
-    belowMinCount
+    belowMinCount,
+    doubleDiscountCount
   };
 }
 
@@ -255,20 +277,21 @@ function toggleTheme() {
 function toggleLang() {
   setLang(getLang() === "en" ? "hi" : "en");
   renderShopPresetPicker();
+  renderGooglePresetPicker();
   if (state.user) {
     renderAllViews();
   }
 }
 
-// ---------- AUTH & PRESET PICKER ----------
-function renderShopPresetPicker() {
-  const grid = document.getElementById("shop-preset-grid");
+// ---------- AUTH & PRESET PICKERS ----------
+function renderPresetGridInto(gridId, selectedId, onPick) {
+  const grid = document.getElementById(gridId);
   if (!grid) return;
   const lang = getLang();
   grid.innerHTML = Object.values(SHOP_PRESETS)
     .map(
       (p) => `
-      <button type="button" class="preset-card ${state.selectedPreset === p.id ? "selected" : ""}" data-preset="${p.id}">
+      <button type="button" class="preset-card ${selectedId === p.id ? "selected" : ""}" data-preset="${p.id}">
         <span class="material-symbols-rounded">${p.icon}</span>
         <span class="preset-name">${esc(p.name[lang])}</span>
         <span class="preset-desc">${esc(p.desc[lang])}</span>
@@ -277,10 +300,21 @@ function renderShopPresetPicker() {
     .join("");
 
   grid.querySelectorAll(".preset-card").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.selectedPreset = btn.dataset.preset;
-      renderShopPresetPicker();
-    });
+    btn.addEventListener("click", () => onPick(btn.dataset.preset));
+  });
+}
+
+function renderShopPresetPicker() {
+  renderPresetGridInto("shop-preset-grid", state.selectedPreset, (id) => {
+    state.selectedPreset = id;
+    renderShopPresetPicker();
+  });
+}
+
+function renderGooglePresetPicker() {
+  renderPresetGridInto("google-preset-grid", state.googleSelectedPreset, (id) => {
+    state.googleSelectedPreset = id;
+    renderGooglePresetPicker();
   });
 }
 
@@ -330,7 +364,7 @@ function clearListeners() {
     try {
       if (fn) fn();
     } catch {
-      // Ignore listener cleanup errors
+      // Ignore cleanup errors
     }
   });
   state.unsubs = [];
@@ -350,6 +384,74 @@ function reconcileCartWithStock() {
   }
 }
 
+async function attachStoreListenersAndEnter(user) {
+  const uid = user.uid;
+  const profileRef = doc(db, `stores/${uid}/meta/profile`);
+
+  state.unsubs.push(
+    onSnapshot(profileRef, (snap) => {
+      if (!snap.exists()) return;
+      state.profile = snap.data();
+      const preset = getPreset(state.profile.shopType);
+      document.getElementById("top-shop-name").textContent = state.profile.shopName || "SarthiPOS";
+      document.getElementById("top-shop-icon").textContent = preset.icon;
+    })
+  );
+
+  state.unsubs.push(
+    onSnapshot(doc(db, `stores/${uid}/meta/taxonomy`), (snap) => {
+      state.taxonomy = snap.exists() ? snap.data() : { groups: { General: ["Regular Items"] } };
+      renderHomeFilters();
+      renderPosFilters();
+      renderGroupsManager();
+    })
+  );
+
+  state.unsubs.push(
+    onSnapshot(doc(db, `stores/${uid}/meta/invoiceConfig`), (snap) => {
+      const defaults = getDefaultInvoiceConfig(state.profile?.shopName);
+      if (snap.exists()) {
+        const d = snap.data();
+        state.invoiceConfig = {
+          ...defaults,
+          ...d,
+          discountPresets: parseDiscountPresets(d.discountPresets),
+          toggles: { ...defaults.toggles, ...(d.toggles || {}) }
+        };
+      } else {
+        state.invoiceConfig = defaults;
+      }
+      const invFormEl = document.getElementById("invoice-config-form");
+      if (!invFormEl || !invFormEl.contains(document.activeElement)) {
+        populateInvoiceForm();
+        renderLiveInvoicePreview();
+      }
+      renderCart();
+    })
+  );
+
+  state.unsubs.push(
+    onSnapshot(collection(db, `stores/${uid}/items`), (snap) => {
+      state.items = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      reconcileCartWithStock();
+      renderKPIs();
+      renderHomeInventory();
+      renderPosCatalog();
+      renderManageItems();
+      renderCart();
+    })
+  );
+
+  document.getElementById("report-date-picker").value = state.reportDate;
+  await loadDailyData(state.reportDate);
+
+  document.getElementById("google-setup-modal").classList.add("hidden");
+  document.getElementById("auth-screen").classList.add("hidden");
+  document.getElementById("app-shell").classList.remove("hidden");
+}
+
 async function startStoreSession(user) {
   if (state.activeSessionUid === user.uid) return;
   state.activeSessionUid = user.uid;
@@ -361,76 +463,25 @@ async function startStoreSession(user) {
     const profileRef = doc(db, `stores/${uid}/meta/profile`);
     const profileSnap = await getDoc(profileRef);
     if (!profileSnap.exists()) {
-      const pending = state.pendingSignup;
-      state.pendingSignup = null;
-      await seedNewStore(
-        uid,
-        pending?.shopName || "SarthiPOS Store",
-        pending?.shopType || "custom"
-      );
-    } else {
-      state.pendingSignup = null;
+      if (state.pendingSignup) {
+        const pending = state.pendingSignup;
+        state.pendingSignup = null;
+        await seedNewStore(uid, pending.shopName, pending.shopType);
+        await attachStoreListenersAndEnter(user);
+      } else {
+        // Brand-new Google user logging in from Login tab -> show 1-time Shop Name & Type setup modal
+        state.pendingGoogleUser = user;
+        const suggested = user.displayName ? `${user.displayName.split(" ")[0]}'s Store` : "";
+        document.getElementById("google-shop-name").value = suggested;
+        state.googleSelectedPreset = "kirana";
+        renderGooglePresetPicker();
+        document.getElementById("google-setup-modal").classList.remove("hidden");
+      }
+      return;
     }
 
-    state.unsubs.push(
-      onSnapshot(profileRef, (snap) => {
-        if (!snap.exists()) return;
-        state.profile = snap.data();
-        const preset = getPreset(state.profile.shopType);
-        document.getElementById("top-shop-name").textContent = state.profile.shopName || "SarthiPOS";
-        document.getElementById("top-shop-icon").textContent = preset.icon;
-      })
-    );
-
-    state.unsubs.push(
-      onSnapshot(doc(db, `stores/${uid}/meta/taxonomy`), (snap) => {
-        state.taxonomy = snap.exists() ? snap.data() : { groups: { General: ["Regular Items"] } };
-        renderHomeFilters();
-        renderPosFilters();
-        renderGroupsManager();
-      })
-    );
-
-    state.unsubs.push(
-      onSnapshot(doc(db, `stores/${uid}/meta/invoiceConfig`), (snap) => {
-        const defaults = getDefaultInvoiceConfig(state.profile?.shopName);
-        if (snap.exists()) {
-          const d = snap.data();
-          state.invoiceConfig = {
-            ...defaults,
-            ...d,
-            toggles: { ...defaults.toggles, ...(d.toggles || {}) }
-          };
-        } else {
-          state.invoiceConfig = defaults;
-        }
-        const invFormEl = document.getElementById("invoice-config-form");
-        if (!invFormEl || !invFormEl.contains(document.activeElement)) {
-          populateInvoiceForm();
-          renderLiveInvoicePreview();
-        }
-      })
-    );
-
-    state.unsubs.push(
-      onSnapshot(collection(db, `stores/${uid}/items`), (snap) => {
-        state.items = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-        reconcileCartWithStock();
-        renderKPIs();
-        renderHomeInventory();
-        renderPosCatalog();
-        renderManageItems();
-        renderCart();
-      })
-    );
-
-    document.getElementById("report-date-picker").value = state.reportDate;
-    await loadDailyData(state.reportDate);
-
-    document.getElementById("auth-screen").classList.add("hidden");
-    document.getElementById("app-shell").classList.remove("hidden");
+    state.pendingSignup = null;
+    await attachStoreListenersAndEnter(user);
   } catch (err) {
     console.error("Session start error:", err);
     state.activeSessionUid = null;
@@ -761,6 +812,8 @@ function setItemDiscount(itemId, type, val) {
 
 function syncBillDiscountUI() {
   const bd = state.billDiscount;
+  const presets = getActiveDiscountPresets();
+
   document.getElementById("bill-disc-mode-pct").classList.toggle("active", bd.type === "percent");
   document.getElementById("bill-disc-mode-amt").classList.toggle("active", bd.type === "amount");
   const input = document.getElementById("bill-disc-input");
@@ -769,9 +822,23 @@ function syncBillDiscountUI() {
   }
   document.getElementById("bill-disc-override").checked = Boolean(bd.overrideItemDiscounts);
 
-  document.querySelectorAll(".bill-preset-btn").forEach((btn) => {
-    const pct = Number(btn.dataset.pct);
-    btn.classList.toggle("active", bd.type === "percent" && round2(bd.val) === pct);
+  const listEl = document.getElementById("bill-disc-preset-list");
+  listEl.innerHTML = presets
+    .map(
+      (pct) =>
+        `<button type="button" class="preset-pct-btn bill-preset-btn ${
+          bd.type === "percent" && round2(bd.val) === pct ? "active" : ""
+        }" data-pct="${pct}">${pct}%</button>`
+    )
+    .join("");
+
+  listEl.querySelectorAll(".bill-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.billDiscount.type = "percent";
+      state.billDiscount.val = Number(btn.dataset.pct);
+      document.getElementById("bill-disc-input").value = state.billDiscount.val;
+      renderCart();
+    });
   });
 }
 
@@ -779,6 +846,7 @@ function renderCart() {
   const listEl = document.getElementById("pos-cart-items");
   const billDiscSection = document.getElementById("bill-disc-section");
   const calc = computeCartBreakdown();
+  const presets = getActiveDiscountPresets();
 
   if (!calc.lines.length) {
     listEl.innerHTML = `<p style="color:var(--md-on-surface-variant);font-size:0.86rem;padding:12px 0;">${esc(t("cartEmpty"))}</p>`;
@@ -789,9 +857,30 @@ function renderCart() {
 
     listEl.innerHTML = calc.lines
       .map((line) => {
-        const { item, entry, qty, mrp, lineMrp, discountAmount, afterItemDisc, belowMinWarning, minPrice, effectiveUnitPrice } = line;
+        const {
+          item,
+          entry,
+          qty,
+          mrp,
+          lineMrp,
+          discountAmount,
+          afterItemDisc,
+          belowMinWarning,
+          doubleDiscountWarning,
+          minPrice,
+          effectiveUnitPrice
+        } = line;
         const overridden = calc.overrideItemDiscounts;
         const activePct = entry.discountType === "percent" ? round2(entry.discountVal) : -1;
+
+        const itemPresetBtns = presets
+          .map(
+            (pct) =>
+              `<button type="button" class="preset-pct-btn item-disc-preset ${activePct === pct ? "active" : ""}" data-id="${
+                item.id
+              }" data-pct="${pct}">${pct === 0 ? "0" : `${pct}%`}</button>`
+          )
+          .join("");
 
         return `
         <div class="cart-line">
@@ -822,16 +911,22 @@ function renderCart() {
                 <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "amount" ? "active" : ""}" data-id="${item.id}" data-mode="amount">₹</button>
               </div>
               <input type="number" class="mini-disc-input item-disc-input" data-id="${item.id}" value="${round2(entry.discountVal)}" min="0" step="any" aria-label="Item Discount" />
-              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 0 ? "active" : ""}" data-id="${item.id}" data-pct="0">0</button>
-              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 5 ? "active" : ""}" data-id="${item.id}" data-pct="5">5%</button>
-              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 10 ? "active" : ""}" data-id="${item.id}" data-pct="10">10%</button>
-              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 15 ? "active" : ""}" data-id="${item.id}" data-pct="15">15%</button>
+              ${itemPresetBtns}
             </div>
           </div>
 
           ${
             overridden && round2(entry.discountVal) > 0
               ? `<div style="font-size:0.71rem;color:var(--md-on-surface-variant);margin-top:4px;font-style:italic;">${esc(t("overriddenByBillDisc"))}</div>`
+              : ""
+          }
+
+          ${
+            doubleDiscountWarning
+              ? `<div class="double-disc-chip">
+                  <span class="material-symbols-rounded">warning</span>
+                  <span>${esc(t("doubleDiscCartWarn"))}</span>
+                </div>`
               : ""
           }
 
@@ -880,6 +975,15 @@ function renderCart() {
   document.getElementById("pos-grand-total").textContent = `₹${calc.grandTotal.toFixed(2)}`;
   document.getElementById("complete-sale-btn").disabled = calc.lines.length === 0;
 
+  // Double-discount banner
+  const dblBanner = document.getElementById("pos-double-disc-banner");
+  if (calc.doubleDiscountCount > 0) {
+    dblBanner.classList.remove("hidden");
+    document.getElementById("pos-double-disc-text").textContent = `${t("doubleDiscBannerTitle")} ${calc.doubleDiscountCount} ${t("doubleDiscBannerSuffix")}`;
+  } else {
+    dblBanner.classList.add("hidden");
+  }
+
   // Below-min-price banner
   const minBanner = document.getElementById("pos-below-min-banner");
   if (calc.belowMinCount > 0) {
@@ -894,7 +998,7 @@ function renderCart() {
   const fab = document.getElementById("mobile-cart-fab");
   if (calc.lines.length > 0) {
     fab.classList.remove("hidden");
-    const warnIcon = calc.belowMinCount > 0 ? "⚠️ " : "";
+    const warnIcon = calc.belowMinCount > 0 || calc.doubleDiscountCount > 0 ? "⚠️ " : "";
     document.getElementById("mobile-cart-summary").textContent = `${warnIcon}${totalQty} ${t("itemsWord")} • ₹${calc.grandTotal.toFixed(2)}`;
   } else {
     fab.classList.add("hidden");
@@ -906,8 +1010,11 @@ async function completeSale() {
   const calc = computeCartBreakdown();
   if (!calc.lines.length || !state.user) return;
 
-  if (calc.belowMinCount > 0) {
-    if (!confirm(t("confirmBelowMinSale"))) return;
+  const warnings = [];
+  if (calc.doubleDiscountCount > 0) warnings.push(t("confirmDoubleDiscSale"));
+  if (calc.belowMinCount > 0) warnings.push(t("confirmBelowMinSale"));
+  if (warnings.length > 0) {
+    if (!confirm(`${warnings.join("\n\n")}\n\n${t("confirmProceedAnyway")}`)) return;
   }
 
   const btn = document.getElementById("complete-sale-btn");
@@ -936,7 +1043,8 @@ async function completeSale() {
       discountAmount: line.discountAmount,
       lineTotal: line.afterItemDisc,
       netUnitPrice: line.effectiveUnitPrice,
-      belowMinWarning: line.belowMinWarning
+      belowMinWarning: line.belowMinWarning,
+      doubleDiscountWarning: line.doubleDiscountWarning
     }));
 
     const unitsCount = round2(saleItems.reduce((acc, x) => acc + x.qty, 0));
@@ -994,9 +1102,9 @@ async function completeSale() {
 
     await batch.commit();
 
-    // Reset cart & bill discount
+    // Reset cart & bill discount back to default single-discount mode
     state.cart = {};
-    state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: false };
+    state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
     document.getElementById("pos-cust-name").value = "";
     document.getElementById("pos-cust-phone").value = "";
     closeMobileCart();
@@ -1221,7 +1329,7 @@ function updateItemModalPricingHint() {
   if (dType === "percent" && dVal > 0) net = round2(mrp - (mrp * dVal) / 100);
   else if (dType === "amount" && dVal > 0) net = round2(Math.max(0, mrp - dVal));
 
-  const showHint = mrp > 0 && (dType !== "none" && dVal > 0 || (minP > 0 && minP > mrp));
+  const showHint = mrp > 0 && ((dType !== "none" && dVal > 0) || (minP > 0 && minP > mrp));
   if (!showHint) {
     hintBox.classList.add("hidden");
     return;
@@ -1320,6 +1428,7 @@ function populateInvoiceForm() {
   document.getElementById("inv-upi").value = c.upiId || "";
   document.getElementById("inv-prefix").value = c.prefix || "INV-";
   document.getElementById("inv-next-no").value = c.nextInvoiceNo || 1001;
+  document.getElementById("inv-disc-presets").value = parseDiscountPresets(c.discountPresets).join(", ");
   document.getElementById("inv-footer").value = c.footerNote || "";
 
   document.getElementById("tg-tagline").checked = tg.tagline !== false;
@@ -1343,6 +1452,7 @@ function readInvoiceForm() {
     upiId: document.getElementById("inv-upi").value.trim(),
     prefix: document.getElementById("inv-prefix").value.trim() || "INV-",
     nextInvoiceNo: Math.max(1, Math.floor(Number(document.getElementById("inv-next-no").value || 1001))),
+    discountPresets: parseDiscountPresets(document.getElementById("inv-disc-presets").value),
     footerNote: document.getElementById("inv-footer").value.trim(),
     toggles: {
       tagline: document.getElementById("tg-tagline").checked,
@@ -1373,11 +1483,11 @@ function getSampleSale(cfg) {
     subtotal: 400,
     itemDiscountTotal: 30,
     billDiscountType: "percent",
-    billDiscountVal: 5,
-    billDiscountAmount: 18.5,
+    billDiscountVal: 0,
+    billDiscountAmount: 0,
     overrideItemDiscounts: false,
-    totalDiscount: 48.5,
-    total: 351.5
+    totalDiscount: 30,
+    total: 370
   };
 }
 
@@ -1460,6 +1570,7 @@ function wireEvents() {
   document.getElementById("tab-login-btn").addEventListener("click", () => switchAuthMode("login"));
   document.getElementById("tab-signup-btn").addEventListener("click", () => switchAuthMode("signup"));
 
+  // Email/Password Auth
   document.getElementById("auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!isFirebaseConfigured()) {
@@ -1492,11 +1603,79 @@ function wireEvents() {
     }
   });
 
+  // Google Sign-In
+  document.getElementById("google-signin-btn").addEventListener("click", async (e) => {
+    const errEl = document.getElementById("auth-error");
+    errEl.textContent = "";
+    if (!isFirebaseConfigured()) {
+      errEl.textContent = t("configWarningBody");
+      return;
+    }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      if (state.authMode === "signup") {
+        const shopName = document.getElementById("auth-shop-name").value.trim();
+        if (shopName) {
+          state.pendingSignup = { shopName, shopType: state.selectedPreset };
+        }
+      } else {
+        state.pendingSignup = null;
+      }
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      await signInWithPopup(auth, provider);
+    } catch (err) {
+      state.pendingSignup = null;
+      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") {
+        return;
+      }
+      if (err?.code === "auth/popup-blocked") {
+        try {
+          const provider = new GoogleAuthProvider();
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirErr) {
+          errEl.textContent = redirErr.message.replace("Firebase:", "").trim();
+          return;
+        }
+      }
+      if (err?.code === "auth/operation-not-allowed") {
+        errEl.textContent = t("toastGoogleNotEnabled");
+      } else {
+        errEl.textContent = err.message.replace("Firebase:", "").trim();
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // First-time Google Store Setup submission
+  document.getElementById("google-setup-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const user = state.pendingGoogleUser || state.user;
+    if (!user) return;
+    const btn = document.getElementById("google-setup-submit");
+    btn.disabled = true;
+    try {
+      const shopName = document.getElementById("google-shop-name").value.trim();
+      await seedNewStore(user.uid, shopName, state.googleSelectedPreset);
+      state.pendingGoogleUser = null;
+      await attachStoreListenersAndEnter(user);
+    } catch (err) {
+      console.error("Google store setup error:", err);
+      showToast(err.message || t("toastActionError"), true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   function resetAppState() {
     clearListeners();
     state.user = null;
     state.activeSessionUid = null;
     state.pendingSignup = null;
+    state.pendingGoogleUser = null;
     state.profile = null;
     state.taxonomy = { groups: {} };
     state.invoiceConfig = getDefaultInvoiceConfig();
@@ -1508,7 +1687,7 @@ function wireEvents() {
     state.posFilter = { search: "", group: "", subgroup: "" };
     state.manageSearch = "";
     state.cart = {};
-    state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: false };
+    state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
     state.activeInvoiceSale = null;
 
     ["home-search", "pos-search", "manage-search", "pos-cust-name", "pos-cust-phone", "auth-password"].forEach((id) => {
@@ -1516,7 +1695,7 @@ function wireEvents() {
       if (el) el.value = "";
     });
     document.getElementById("home-low-stock-chip")?.classList.remove("active");
-    ["item-modal", "restock-modal", "invoice-modal"].forEach((id) => {
+    ["item-modal", "restock-modal", "invoice-modal", "google-setup-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     switchView("home");
@@ -1546,10 +1725,25 @@ function wireEvents() {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
-  // Home filters
+  // Home filters & Daily Report PDF Download
   document.getElementById("report-date-picker").addEventListener("change", (e) => {
     if (e.target.value) loadDailyData(e.target.value);
   });
+  document.getElementById("download-daily-report-pdf-btn").addEventListener("click", (e) => {
+    const lowStockItems = state.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5));
+    downloadDailyReportPDF(
+      {
+        date: state.reportDate,
+        dailyReport: state.dailyReport,
+        sales: state.sales,
+        lowStockItems
+      },
+      state.invoiceConfig,
+      showToast,
+      e.currentTarget
+    );
+  });
+
   document.getElementById("home-search").addEventListener("input", (e) => {
     state.homeFilter.search = e.target.value;
     renderHomeInventory();
@@ -1578,14 +1772,6 @@ function wireEvents() {
     state.billDiscount.type = "amount";
     state.billDiscount.val = Math.max(0, round2(state.billDiscount.val));
     renderCart();
-  });
-  document.querySelectorAll(".bill-preset-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.billDiscount.type = "percent";
-      state.billDiscount.val = Number(btn.dataset.pct);
-      document.getElementById("bill-disc-input").value = state.billDiscount.val;
-      renderCart();
-    });
   });
   document.getElementById("bill-disc-input").addEventListener("input", (e) => {
     let val = Math.max(0, round2(e.target.value));
@@ -1764,7 +1950,7 @@ function wireEvents() {
     downloadCSV(fname, rows);
   });
 
-  // Customize Invoice form
+  // Customize Invoice & Preset Discounts form
   const invForm = document.getElementById("invoice-config-form");
   invForm.addEventListener("input", renderLiveInvoicePreview);
   invForm.addEventListener("change", renderLiveInvoicePreview);
@@ -1775,6 +1961,7 @@ function wireEvents() {
     try {
       const cfg = readInvoiceForm();
       await setDoc(doc(db, `stores/${state.user.uid}/meta/invoiceConfig`), cfg, { merge: true });
+      document.getElementById("inv-disc-presets").value = cfg.discountPresets.join(", ");
       showToast(t("toastInvoiceSaved"));
     } catch (err) {
       showToast(err.message || t("toastActionError"), true);
@@ -1810,11 +1997,20 @@ function wireEvents() {
 initTheme();
 setLang(getLang());
 renderShopPresetPicker();
+renderGooglePresetPicker();
 wireEvents();
 
 if (!isFirebaseConfigured()) {
   document.getElementById("config-warning").classList.remove("hidden");
 } else {
+  // Handle redirect-based Google sign-in fallback silently if triggered
+  getRedirectResult(auth).catch((err) => {
+    if (err && err.code !== "auth/popup-closed-by-user") {
+      const errEl = document.getElementById("auth-error");
+      if (errEl) errEl.textContent = err.message.replace("Firebase:", "").trim();
+    }
+  });
+
   onAuthStateChanged(auth, (user) => {
     if (user) {
       startStoreSession(user);
@@ -1822,10 +2018,12 @@ if (!isFirebaseConfigured()) {
       clearListeners();
       state.user = null;
       state.activeSessionUid = null;
+      state.pendingGoogleUser = null;
       state.items = [];
       state.sales = [];
       state.cart = {};
-      state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: false };
+      state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
+      document.getElementById("google-setup-modal").classList.add("hidden");
       document.getElementById("app-shell").classList.add("hidden");
       document.getElementById("auth-screen").classList.remove("hidden");
     }

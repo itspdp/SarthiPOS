@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v3) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v4) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -1327,17 +1327,78 @@ input:focus, select:focus, textarea:focus {
   color: #ffffff;
 }
 
-/* Hidden off-screen PDF rendering stage (fixed 560px, repositioned in html2canvas onclone) */
-#pdf-render-stage {
-  position: fixed;
-  left: -10000px;
-  top: 0;
-  width: 560px;
-  margin: 0;
-  padding: 0;
-  background: #ffffff;
-  pointer-events: none;
-  z-index: -1;
+/* Auth Divider & Google Sign-In Button */
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  color: var(--md-on-surface-variant);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--md-outline-variant);
+}
+
+.btn-google {
+  background: var(--md-surface-low);
+  color: var(--md-on-surface);
+  border: 1.5px solid var(--md-outline-variant);
+}
+
+.btn-google:hover {
+  background: var(--md-surface-high);
+}
+
+/* Report Actions Strip */
+.report-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Double Discount Warning Chip & Banner */
+.double-disc-chip {
+  margin-top: 6px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+  font-size: 0.74rem;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.double-disc-chip .material-symbols-rounded {
+  font-size: 15px;
+}
+
+.double-disc-banner {
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-hint {
+  font-size: 0.75rem;
+  color: var(--md-on-surface-variant);
+  margin-top: 4px;
 }
 
 #print-stage {
