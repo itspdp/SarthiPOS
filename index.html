@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SarthiPOS — Smart Store POS & Inventory</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%233b5ba9'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-weight='800' font-size='34'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,1,0&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+  <!-- Firebase Config Warning Banner -->
+  <div id="config-warning" class="config-banner hidden">
+    <span class="material-symbols-rounded">warning</span>
+    <div>
+      <strong data-i18n="configWarningTitle">Firebase Setup Pending</strong> —
+      <span data-i18n="configWarningBody">Open firebase.js and paste your Firebase project keys.</span>
+    </div>
+  </div>
+
+  <!-- AUTH SCREEN -->
+  <section id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="brand-mark">
+          <div class="brand-icon"><span class="material-symbols-rounded">point_of_sale</span></div>
+          <div>
+            <div class="brand-title">SarthiPOS</div>
+            <div class="brand-sub" data-i18n="appTagline">Simple POS & Inventory for Local Shops</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="auth-lang-btn" title="Switch Language">
+            <span id="auth-lang-label">हिं</span>
+          </button>
+          <button type="button" class="icon-btn" id="auth-theme-btn" title="Toggle Theme">
+            <span class="material-symbols-rounded">dark_mode</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="segmented-tabs">
+        <button type="button" class="seg-btn active" id="tab-login-btn" data-i18n="loginTab">Login</button>
+        <button type="button" class="seg-btn" id="tab-signup-btn" data-i18n="signupTab">Create Store</button>
+      </div>
+
+      <form id="auth-form">
+        <div id="signup-extra" class="hidden">
+          <div class="field">
+            <label for="auth-shop-name" data-i18n="shopNameLabel">Shop Name</label>
+            <input type="text" id="auth-shop-name" data-i18n-placeholder="shopNamePlaceholder" placeholder="e.g. Sharma Kirana Store" />
+          </div>
+          <div class="field">
+            <label data-i18n="selectShopType">Choose Your Shop Type</label>
+            <div id="shop-preset-grid" class="preset-grid"></div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="auth-email" data-i18n="emailLabel">Email Address</label>
+          <input type="email" id="auth-email" required autocomplete="email" placeholder="shop@example.com" />
+        </div>
+        <div class="field">
+          <label for="auth-password" data-i18n="passwordLabel">Password</label>
+          <input type="password" id="auth-password" required minlength="6" autocomplete="current-password" placeholder="••••••" />
+        </div>
+
+        <p id="auth-error" style="color:var(--md-error);font-size:0.85rem;font-weight:700;margin-bottom:10px;"></p>
+
+        <button type="submit" class="btn btn-primary btn-full" id="auth-submit-btn" data-i18n="loginBtn">Sign In</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- MAIN APP SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <nav class="nav-rail" aria-label="Main Navigation">
+      <button type="button" class="nav-item active" data-view="home">
+        <span class="nav-pill"><span class="material-symbols-rounded">home</span></span>
+        <span data-i18n="navHome">Home</span>
+      </button>
+      <button type="button" class="nav-item" data-view="pos">
+        <span class="nav-pill"><span class="material-symbols-rounded">point_of_sale</span></span>
+        <span data-i18n="navPos">POS</span>
+      </button>
+      <button type="button" class="nav-item" data-view="manage">
+        <span class="nav-pill"><span class="material-symbols-rounded">inventory_2</span></span>
+        <span data-i18n="navManage">Manage</span>
+      </button>
+      <button type="button" class="nav-item" data-view="invoice">
+        <span class="nav-pill"><span class="material-symbols-rounded">receipt_long</span></span>
+        <span data-i18n="navInvoice">Invoice</span>
+      </button>
+    </nav>
+
+    <div class="main-area">
+      <header class="top-bar">
+        <div class="shop-pill">
+          <div class="shop-pill-icon"><span class="material-symbols-rounded" id="top-shop-icon">storefront</span></div>
+          <div style="min-width:0;">
+            <div class="shop-pill-name" id="top-shop-name">SarthiPOS</div>
+            <div class="shop-pill-brand">SarthiPOS</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button type="button" class="icon-btn" id="lang-toggle-btn" title="English / Hindi">
+            <span id="lang-toggle-label">हिं</span>
+          </button>
+          <button type="button" class="icon-btn" id="theme-toggle-btn" title="Light / Dark Theme">
+            <span class="material-symbols-rounded" id="theme-icon">dark_mode</span>
+          </button>
+          <button type="button" class="icon-btn" id="logout-btn" title="Logout">
+            <span class="material-symbols-rounded">logout</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content-wrap">
+        <!-- TAB 1: HOME (DAILY REPORT + LIVE INVENTORY) -->
+        <section id="view-home" class="view-section pop-in">
+          <div class="section-head">
+            <h2 class="section-title" data-i18n="todayReport">Daily Report</h2>
+            <input type="date" id="report-date-picker" style="width:auto;" />
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card accent-primary">
+              <div class="kpi-label"><span class="material-symbols-rounded">payments</span><span data-i18n="totalSales">Total Sales</span></div>
+              <div class="kpi-value" id="kpi-revenue">₹0</div>
+              <div class="kpi-sub" id="kpi-units">0 units</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span class="material-symbols-rounded">receipt</span><span data-i18n="totalBills">Total Bills</span></div>
+              <div class="kpi-value" id="kpi-orders">0</div>
+              <div class="kpi-sub" id="kpi-card-pay">Card: ₹0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span class="material-symbols-rounded">account_balance_wallet</span><span data-i18n="cashUpiSplit">Cash / UPI</span></div>
+              <div class="kpi-value" style="font-size:1.15rem;" id="kpi-cash-upi">₹0 / ₹0</div>
+              <div class="kpi-sub" data-i18n="cashAndUpi">Cash & UPI</div>
+            </div>
+            <div class="kpi-card accent-warn clickable" id="kpi-low-stock-card">
+              <div class="kpi-label"><span class="material-symbols-rounded">warning</span><span data-i18n="lowStock">Low Stock</span></div>
+              <div class="kpi-value" id="kpi-low-stock">0</div>
+              <div class="kpi-sub" data-i18n="lowStockOnly">Low Stock Only</div>
+            </div>
+          </div>
+
+          <div class="section-head">
+            <h2 class="section-title" data-i18n="liveInventory">Inventory</h2>
+            <button type="button" class="chip" id="home-low-stock-chip" data-i18n="lowStockOnly">Low Stock Only</button>
+          </div>
+          <div class="search-row">
+            <div class="search-box">
+              <span class="material-symbols-rounded">search</span>
+              <input type="text" id="home-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
+            </div>
+          </div>
+          <div class="chip-strip" id="home-group-chips"></div>
+          <div class="chip-strip hidden" id="home-subgroup-chips"></div>
+          <div class="items-grid" id="home-inventory-grid"></div>
+
+          <div class="panel-card">
+            <div class="section-head" style="margin-bottom:8px;">
+              <h3 class="section-title" style="font-size:1.05rem;" data-i18n="salesLogTitle">Sales Log</h3>
+            </div>
+            <div id="sales-log-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: POS (FAST BILLING) -->
+        <section id="view-pos" class="view-section hidden pop-in">
+          <div class="pos-layout">
+            <div>
+              <div class="section-head">
+                <h2 class="section-title" data-i18n="posCatalog">Tap Items to Add</h2>
+              </div>
+              <div class="search-row">
+                <div class="search-box">
+                  <span class="material-symbols-rounded">search</span>
+                  <input type="text" id="pos-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
+                </div>
+              </div>
+              <div class="chip-strip" id="pos-group-chips"></div>
+              <div class="chip-strip hidden" id="pos-subgroup-chips"></div>
+              <div class="items-grid" id="pos-catalog-grid"></div>
+            </div>
+
+            <div id="mobile-cart-backdrop" class="mobile-cart-backdrop hidden"></div>
+            <aside id="pos-cart-panel" class="cart-panel mobile-sheet-hidden">
+              <div class="section-head" style="margin-bottom:6px;">
+                <h3 class="section-title" style="font-size:1.08rem;" data-i18n="cartTitle">Current Bill</h3>
+                <button type="button" class="icon-btn mobile-only-close" id="close-mobile-cart-btn">
+                  <span class="material-symbols-rounded">close</span>
+                </button>
+              </div>
+              <div id="pos-cart-items" class="cart-list"></div>
+
+              <div class="field" style="margin-bottom:8px;">
+                <input type="text" id="pos-cust-name" data-i18n-placeholder="customerNamePlaceholder" placeholder="Customer Name (optional)" />
+              </div>
+              <div class="field" style="margin-bottom:10px;">
+                <input type="tel" id="pos-cust-phone" maxlength="15" data-i18n-placeholder="customerPhonePlaceholder" placeholder="WhatsApp No. (10 digits, optional)" />
+              </div>
+
+              <label style="display:block;font-size:0.8rem;font-weight:700;color:var(--md-on-surface-variant);margin-bottom:6px;" data-i18n="paymentMode">Payment Mode</label>
+              <div class="pay-pills">
+                <button type="button" class="pay-pill active" data-pay="Cash" data-i18n="cash">Cash</button>
+                <button type="button" class="pay-pill" data-pay="UPI" data-i18n="upi">UPI</button>
+                <button type="button" class="pay-pill" data-pay="Card" data-i18n="card">Card</button>
+              </div>
+
+              <div class="cart-total-row">
+                <span data-i18n="grandTotal">Grand Total</span>
+                <span id="pos-grand-total">₹0.00</span>
+              </div>
+
+              <button type="button" class="btn btn-primary btn-full" id="complete-sale-btn">
+                <span class="material-symbols-rounded">check_circle</span>
+                <span data-i18n="completeSaleBtn">Complete Sale</span>
+              </button>
+            </aside>
+          </div>
+
+          <button type="button" id="mobile-cart-fab" class="mobile-cart-fab hidden">
+            <span id="mobile-cart-summary">0 items</span>
+            <span><span data-i18n="viewCart">View Bill</span> →</span>
+          </button>
+        </section>
+
+        <!-- TAB 3: MANAGE (ITEMS + GROUPS + CSV) -->
+        <section id="view-manage" class="view-section hidden pop-in">
+          <div class="section-head">
+            <h2 class="section-title" data-i18n="manageItemsTitle">Manage Items</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" id="open-add-item-btn">
+                <span class="material-symbols-rounded">add</span>
+                <span data-i18n="addNewItemBtn">Add Item</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="export-inv-csv-btn">
+                <span class="material-symbols-rounded">download</span>
+                <span data-i18n="exportInventoryCsv">Export Inventory CSV</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" id="export-sales-csv-btn">
+                <span class="material-symbols-rounded">table_view</span>
+                <span data-i18n="exportSalesCsv">Export Selected Day CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="search-row" style="margin-bottom:14px;">
+            <div class="search-box">
+              <span class="material-symbols-rounded">search</span>
+              <input type="text" id="manage-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
+            </div>
+          </div>
+
+          <div class="items-grid" id="manage-items-grid"></div>
+
+          <div class="panel-card">
+            <h3 class="section-title" style="margin-bottom:12px;" data-i18n="groupsManagerTitle">Groups & Subgroups</h3>
+            <div style="display:flex;gap:8px;margin-bottom:14px;">
+              <input type="text" id="new-group-input" data-i18n-placeholder="newGroupPlaceholder" placeholder="New Group Name" />
+              <button type="button" class="btn btn-primary btn-sm" id="add-group-btn" style="white-space:nowrap;" data-i18n="addGroupBtn">Add Group</button>
+            </div>
+            <div id="groups-accordion"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: CUSTOMIZE INVOICE -->
+        <section id="view-invoice" class="view-section hidden pop-in">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="customizeInvoiceTitle">Customize Invoice PDF</h2>
+              <p style="font-size:0.86rem;color:var(--md-on-surface-variant);" data-i18n="customizeInvoiceSub">Edit what prints on your customer bill and preview live.</p>
+            </div>
+          </div>
+
+          <div class="invoice-editor-grid">
+            <form id="invoice-config-form" class="panel-card">
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="inv-shop-name" data-i18n="invShopName">Store Name</label>
+                  <input type="text" id="inv-shop-name" />
+                </div>
+                <div class="field">
+                  <label for="inv-tagline" data-i18n="invTagline">Tagline / Subtitle</label>
+                  <input type="text" id="inv-tagline" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="inv-address" data-i18n="invAddress">Shop Address</label>
+                <input type="text" id="inv-address" />
+              </div>
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="inv-phone" data-i18n="invPhone">Phone Number</label>
+                  <input type="tel" id="inv-phone" />
+                </div>
+                <div class="field">
+                  <label for="inv-gstin" data-i18n="invGstin">GSTIN / Reg No.</label>
+                  <input type="text" id="inv-gstin" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="inv-upi" data-i18n="invUpi">UPI ID</label>
+                <input type="text" id="inv-upi" placeholder="shop@upi" />
+              </div>
+              <div class="form-grid-2 keep-row">
+                <div class="field">
+                  <label for="inv-prefix" data-i18n="invPrefix">Prefix</label>
+                  <input type="text" id="inv-prefix" placeholder="INV-" />
+                </div>
+                <div class="field">
+                  <label for="inv-next-no" data-i18n="invNextNo">Next No.</label>
+                  <input type="number" id="inv-next-no" min="1" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="inv-footer" data-i18n="invFooter">Footer / Thank You Note</label>
+                <textarea id="inv-footer" rows="2"></textarea>
+              </div>
+
+              <label style="font-size:0.85rem;font-weight:800;color:var(--md-on-surface-variant);" data-i18n="showOnInvoice">Show / Hide on Invoice</label>
+              <div class="toggles-grid">
+                <label class="switch-pill"><span data-i18n="toggleTagline">Tagline</span><input type="checkbox" id="tg-tagline" /></label>
+                <label class="switch-pill"><span data-i18n="toggleAddress">Address</span><input type="checkbox" id="tg-address" /></label>
+                <label class="switch-pill"><span data-i18n="togglePhone">Phone</span><input type="checkbox" id="tg-phone" /></label>
+                <label class="switch-pill"><span data-i18n="toggleGstin">GSTIN</span><input type="checkbox" id="tg-gstin" /></label>
+                <label class="switch-pill"><span data-i18n="toggleUpi">UPI ID</span><input type="checkbox" id="tg-upi" /></label>
+                <label class="switch-pill"><span data-i18n="toggleCustomer">Customer</span><input type="checkbox" id="tg-customer" /></label>
+                <label class="switch-pill"><span data-i18n="togglePayment">Payment</span><input type="checkbox" id="tg-payment" /></label>
+                <label class="switch-pill"><span data-i18n="toggleFooter">Footer Note</span><input type="checkbox" id="tg-footer" /></label>
+              </div>
+
+              <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <button type="submit" class="btn btn-primary" id="save-invoice-btn">
+                  <span class="material-symbols-rounded">save</span>
+                  <span data-i18n="saveInvoiceSettings">Save Invoice Settings</span>
+                </button>
+                <button type="button" class="btn btn-tonal" id="test-invoice-pdf-btn">
+                  <span class="material-symbols-rounded">picture_as_pdf</span>
+                  <span data-i18n="testPdfBtn">Test Preview PDF</span>
+                </button>
+              </div>
+            </form>
+
+            <div class="panel-card">
+              <h3 class="section-title" style="font-size:1rem;margin-bottom:12px;" data-i18n="livePreviewTitle">Live Invoice Preview</h3>
+              <div id="invoice-live-preview"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD / EDIT ITEM -->
+  <div id="item-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 class="section-title" id="item-modal-title" data-i18n="addItemTitle">Add New Item</h3>
+        <button type="button" class="icon-btn" id="close-item-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <form id="item-form">
+        <input type="hidden" id="item-edit-id" />
+        <div class="field">
+          <label for="item-name" data-i18n="itemNameLabel">Item Name</label>
+          <input type="text" id="item-name" required />
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="item-group" data-i18n="groupLabel">Group</label>
+            <select id="item-group" required></select>
+          </div>
+          <div class="field">
+            <label for="item-subgroup" data-i18n="subgroupLabel">Subgroup</label>
+            <select id="item-subgroup"></select>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="item-price" data-i18n="priceLabel">Selling Price (₹)</label>
+            <input type="number" id="item-price" min="0" step="0.01" required />
+          </div>
+          <div class="field">
+            <label for="item-unit" data-i18n="unitLabel">Unit</label>
+            <select id="item-unit"></select>
+          </div>
+        </div>
+        <div class="field hidden" id="item-size-wrap">
+          <label for="item-size-tag" data-i18n="sizeTagLabel">Size / Variant (optional)</label>
+          <input type="text" id="item-size-tag" list="size-datalist" placeholder="M / L / XL" />
+          <datalist id="size-datalist"></datalist>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="item-stock" data-i18n="stockLabel">Current Stock</label>
+            <input type="number" id="item-stock" min="0" step="any" required />
+          </div>
+          <div class="field">
+            <label for="item-min-stock" data-i18n="minStockLabel">Low Stock Alert At</label>
+            <input type="number" id="item-min-stock" min="0" step="any" value="5" required />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" id="save-item-btn" data-i18n="saveBtn">Save</button>
+          <button type="button" class="btn btn-outline" id="cancel-item-modal" data-i18n="cancelBtn">Cancel</button>
+          <button type="button" class="btn btn-danger hidden" id="delete-item-btn" style="margin-left:auto;" data-i18n="deleteBtn">Delete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: QUICK RESTOCK -->
+  <div id="restock-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:380px;">
+      <div class="modal-head">
+        <h3 class="section-title" data-i18n="restockModalTitle">Quick Restock</h3>
+        <button type="button" class="icon-btn" id="close-restock-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <p id="restock-item-label" style="font-weight:700;margin-bottom:12px;"></p>
+      <form id="restock-form">
+        <input type="hidden" id="restock-item-id" />
+        <div class="field">
+          <label for="restock-qty" data-i18n="addQtyLabel">Quantity to Add</label>
+          <input type="number" id="restock-qty" min="0.01" step="any" value="10" required />
+        </div>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" id="save-restock-btn" data-i18n="addStockConfirm">Add Stock</button>
+          <button type="button" class="btn btn-outline" id="cancel-restock-modal" data-i18n="cancelBtn">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: POST-SALE INVOICE & WHATSAPP PDF SHARE -->
+  <div id="invoice-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-head">
+        <h3 class="section-title" data-i18n="invoiceReadyTitle">Bill Ready</h3>
+        <button type="button" class="icon-btn" id="close-invoice-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <div id="invoice-modal-preview"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-whatsapp" id="modal-whatsapp-btn">
+          <span class="material-symbols-rounded">share</span>
+          <span data-i18n="shareWhatsappBtn">Share PDF on WhatsApp</span>
+        </button>
+        <button type="button" class="btn btn-tonal" id="modal-download-pdf-btn">
+          <span class="material-symbols-rounded">picture_as_pdf</span>
+          <span data-i18n="downloadPdfBtn">Download PDF</span>
+        </button>
+        <button type="button" class="btn btn-outline" id="modal-print-btn">
+          <span class="material-symbols-rounded">print</span>
+          <span data-i18n="printBillBtn">Print</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <div id="pdf-render-stage"></div>
+  <div id="print-stage"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
