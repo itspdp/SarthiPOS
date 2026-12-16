@@ -22,8 +22,9 @@ import {
   serverTimestamp
 } from "./firebase.js";
 import { SHOP_PRESETS, getPreset } from "./presets.js";
-import { getLang, setLang, t, applyTranslations } from "./i18n.js";
+import { getLang, setLang, t } from "./i18n.js";
 import {
+  buildStampedFilename,
   getDefaultInvoiceConfig,
   buildInvoiceHTML,
   downloadInvoicePDF,
@@ -44,12 +45,14 @@ function safeSetStorage(key, value) {
   try {
     localStorage.setItem(key, value);
   } catch {
-    // Ignore storage quota / privacy mode errors
+    // Ignore storage errors in private browsing
   }
 }
 
 function round2(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.round(v * 100) / 100;
 }
 
 function safeMoney(n) {
@@ -80,11 +83,19 @@ function showToast(msg, isError = false) {
   showToast._timer = setTimeout(() => el.classList.add("hidden"), 3400);
 }
 
+function getActiveShopName() {
+  return (
+    state.invoiceConfig?.shopName ||
+    state.profile?.shopName ||
+    "SarthiPOS"
+  );
+}
+
 // ---------- APP STATE ----------
 const state = {
   user: null,
   activeSessionUid: null,
-  pendingSignup: null, // Holds { shopName, shopType } to avoid signup/onAuthStateChanged race condition
+  pendingSignup: null,
   authMode: "login",
   selectedPreset: "kirana",
   profile: null,
@@ -92,17 +103,133 @@ const state = {
   invoiceConfig: getDefaultInvoiceConfig(),
   items: [],
   sales: [],
-  dailyReport: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 },
+  dailyReport: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0, totalDiscount: 0 },
   reportDate: getLocalDateISO(),
   homeFilter: { search: "", group: "", subgroup: "", lowOnly: false },
   posFilter: { search: "", group: "", subgroup: "" },
   manageSearch: "",
-  cart: {}, // { itemId: qty }
+  // cart[itemId] = { qty, discountType: "percent"|"amount", discountVal: number, isAutoAmount: boolean }
+  cart: {},
+  billDiscount: { type: "percent", val: 0, overrideItemDiscounts: false },
   paymentMode: "Cash",
   activeInvoiceSale: null,
   lastTappedItemId: null,
   unsubs: []
 };
+
+// ---------- SMART PRICING & DISCOUNT ENGINE ----------
+function formatAutoDiscTag(it) {
+  const type = it.autoDiscountType || "none";
+  const val = round2(it.autoDiscountVal || 0);
+  if (type === "none" || val <= 0) return "";
+  if (type === "percent") return `${val}% ${t("offWord")}`;
+  return `₹${val} ${t("offWord")}`;
+}
+
+function createInitialCartEntry(item, qty) {
+  const type = item.autoDiscountType || "none";
+  const val = round2(item.autoDiscountVal || 0);
+  if (type === "percent" && val > 0) {
+    return { qty, discountType: "percent", discountVal: Math.min(100, val), isAutoAmount: false };
+  }
+  if (type === "amount" && val > 0) {
+    return { qty, discountType: "amount", discountVal: round2(val * qty), isAutoAmount: true };
+  }
+  return { qty, discountType: "percent", discountVal: 0, isAutoAmount: false };
+}
+
+function computeCartBreakdown() {
+  const overrideItemDiscounts = Boolean(state.billDiscount.overrideItemDiscounts);
+  const lines = [];
+  let markedSubtotal = 0;
+  let itemDiscountTotal = 0;
+
+  for (const [itemId, entry] of Object.entries(state.cart)) {
+    const item = state.items.find((x) => x.id === itemId);
+    if (!item || !entry || round2(entry.qty) <= 0) continue;
+
+    const qty = round2(entry.qty);
+    const mrp = safeMoney(item.price);
+    const minPrice = safeMoney(item.minPrice || 0);
+    const lineMrp = round2(mrp * qty);
+
+    let discountType = entry.discountType === "amount" ? "amount" : "percent";
+    let discountVal = Math.max(0, round2(entry.discountVal || 0));
+    let discountAmount = 0;
+
+    if (!overrideItemDiscounts && discountVal > 0) {
+      if (discountType === "percent") {
+        discountVal = Math.min(100, discountVal);
+        discountAmount = round2((lineMrp * discountVal) / 100);
+      } else {
+        discountAmount = round2(Math.min(lineMrp, discountVal));
+      }
+    }
+
+    const afterItemDisc = round2(Math.max(0, lineMrp - discountAmount));
+    markedSubtotal = round2(markedSubtotal + lineMrp);
+    itemDiscountTotal = round2(itemDiscountTotal + discountAmount);
+
+    lines.push({
+      item,
+      entry,
+      qty,
+      mrp,
+      minPrice,
+      lineMrp,
+      discountType,
+      discountVal: overrideItemDiscounts ? 0 : discountVal,
+      discountAmount,
+      afterItemDisc,
+      effectiveUnitPrice: qty > 0 ? round2(afterItemDisc / qty) : mrp,
+      belowMinWarning: false
+    });
+  }
+
+  const subtotalAfterItemDisc = round2(Math.max(0, markedSubtotal - itemDiscountTotal));
+  const billType = state.billDiscount.type === "amount" ? "amount" : "percent";
+  let billVal = Math.max(0, round2(state.billDiscount.val || 0));
+  let billDiscountAmount = 0;
+
+  if (billVal > 0 && subtotalAfterItemDisc > 0) {
+    if (billType === "percent") {
+      billVal = Math.min(100, billVal);
+      billDiscountAmount = round2((subtotalAfterItemDisc * billVal) / 100);
+    } else {
+      billDiscountAmount = round2(Math.min(subtotalAfterItemDisc, billVal));
+    }
+  }
+
+  const grandTotal = round2(Math.max(0, subtotalAfterItemDisc - billDiscountAmount));
+  const totalDiscount = round2(itemDiscountTotal + billDiscountAmount);
+
+  // Prorate overall bill discount to check true effective net unit price against Minimum Selling Price
+  let belowMinCount = 0;
+  for (const line of lines) {
+    const shareOfBillDisc =
+      subtotalAfterItemDisc > 0 && billDiscountAmount > 0
+        ? (line.afterItemDisc / subtotalAfterItemDisc) * billDiscountAmount
+        : 0;
+    const effectiveLineNet = Math.max(0, line.afterItemDisc - shareOfBillDisc);
+    line.effectiveUnitPrice = line.qty > 0 ? round2(effectiveLineNet / line.qty) : line.mrp;
+    line.belowMinWarning = line.minPrice > 0 && line.effectiveUnitPrice < line.minPrice;
+    if (line.belowMinWarning) belowMinCount += 1;
+  }
+
+  return {
+    lines,
+    markedSubtotal,
+    itemDiscountTotal,
+    subtotalAfterItemDisc,
+    billDiscountType: billType,
+    billDiscountVal: billVal,
+    billDiscountAmount,
+    overrideItemDiscounts,
+    totalDiscount,
+    grandTotal,
+    belowMinCount
+  };
+}
 
 // ---------- THEME & LANGUAGE ----------
 function initTheme() {
@@ -203,10 +330,24 @@ function clearListeners() {
     try {
       if (fn) fn();
     } catch {
-      // Ignore cleanup errors
+      // Ignore listener cleanup errors
     }
   });
   state.unsubs = [];
+}
+
+function reconcileCartWithStock() {
+  for (const [id, entry] of Object.entries(state.cart)) {
+    const it = state.items.find((x) => x.id === id);
+    if (!it || round2(it.stock) <= 0) {
+      delete state.cart[id];
+    } else if (round2(entry.qty) > round2(it.stock)) {
+      entry.qty = round2(it.stock);
+      if (entry.isAutoAmount && it.autoDiscountType === "amount") {
+        entry.discountVal = round2(round2(it.autoDiscountVal || 0) * entry.qty);
+      }
+    }
+  }
 }
 
 async function startStoreSession(user) {
@@ -231,7 +372,6 @@ async function startStoreSession(user) {
       state.pendingSignup = null;
     }
 
-    // Profile listener
     state.unsubs.push(
       onSnapshot(profileRef, (snap) => {
         if (!snap.exists()) return;
@@ -242,7 +382,6 @@ async function startStoreSession(user) {
       })
     );
 
-    // Taxonomy listener (1 doc)
     state.unsubs.push(
       onSnapshot(doc(db, `stores/${uid}/meta/taxonomy`), (snap) => {
         state.taxonomy = snap.exists() ? snap.data() : { groups: { General: ["Regular Items"] } };
@@ -252,12 +391,19 @@ async function startStoreSession(user) {
       })
     );
 
-    // Invoice config listener (1 doc)
     state.unsubs.push(
       onSnapshot(doc(db, `stores/${uid}/meta/invoiceConfig`), (snap) => {
-        state.invoiceConfig = snap.exists()
-          ? { ...getDefaultInvoiceConfig(), ...snap.data() }
-          : getDefaultInvoiceConfig(state.profile?.shopName);
+        const defaults = getDefaultInvoiceConfig(state.profile?.shopName);
+        if (snap.exists()) {
+          const d = snap.data();
+          state.invoiceConfig = {
+            ...defaults,
+            ...d,
+            toggles: { ...defaults.toggles, ...(d.toggles || {}) }
+          };
+        } else {
+          state.invoiceConfig = defaults;
+        }
         const invFormEl = document.getElementById("invoice-config-form");
         if (!invFormEl || !invFormEl.contains(document.activeElement)) {
           populateInvoiceForm();
@@ -266,12 +412,12 @@ async function startStoreSession(user) {
       })
     );
 
-    // Inventory items listener
     state.unsubs.push(
       onSnapshot(collection(db, `stores/${uid}/items`), (snap) => {
         state.items = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+        reconcileCartWithStock();
         renderKPIs();
         renderHomeInventory();
         renderPosCatalog();
@@ -301,7 +447,7 @@ async function loadDailyData(dateStr) {
     const repSnap = await getDoc(doc(db, `stores/${uid}/dailyReports/${dateStr}`));
     state.dailyReport = repSnap.exists()
       ? repSnap.data()
-      : { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 };
+      : { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0, totalDiscount: 0 };
 
     const q = query(collection(db, `stores/${uid}/sales`), where("date", "==", dateStr));
     const salesSnap = await getDocs(q);
@@ -427,8 +573,9 @@ function renderHomeInventory() {
   }
 
   grid.innerHTML = list
-    .map(
-      (it) => `
+    .map((it) => {
+      const discTag = formatAutoDiscTag(it);
+      return `
       <div class="item-card">
         <div>
           <div class="item-name">${esc(it.name)}</div>
@@ -436,6 +583,7 @@ function renderHomeInventory() {
             ${it.group ? `<span class="mini-tag">${esc(it.group)}</span>` : ""}
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
             ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
           </div>
         </div>
         <div class="item-foot">
@@ -445,8 +593,8 @@ function renderHomeInventory() {
             <button type="button" class="btn btn-tonal btn-sm restock-trigger" data-id="${it.id}">${esc(t("restockBtn"))}</button>
           </div>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   grid.querySelectorAll(".restock-trigger").forEach((btn) => {
@@ -462,11 +610,14 @@ function renderSalesLog() {
   }
 
   container.innerHTML = state.sales
-    .map(
-      (s) => `
+    .map((s) => {
+      const saved = round2(s.totalDiscount || 0);
+      return `
       <div class="sale-row">
         <div>
-          <div style="font-weight:800;">${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}</div>
+          <div style="font-weight:800;">${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}${
+            saved > 0 ? ` <span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""
+          }</div>
           <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">
             ${esc(s.displayTime || s.date)} • ${esc(s.paymentMode)} • ${(s.items || []).length} ${esc(t("itemsWord"))}
             ${s.customerName ? ` • ${esc(s.customerName)}` : ""}
@@ -476,8 +627,8 @@ function renderSalesLog() {
           <button type="button" class="btn btn-tonal btn-sm open-sale-inv" data-id="${s.id}">${esc(t("viewBill"))}</button>
           <button type="button" class="btn btn-danger btn-sm void-sale-btn" data-id="${s.id}">${esc(t("voidSale"))}</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   container.querySelectorAll(".open-sale-inv").forEach((btn) => {
@@ -492,7 +643,7 @@ function renderSalesLog() {
   });
 }
 
-// ---------- RENDER: POS & CART ----------
+// ---------- RENDER: POS & SMART CART ----------
 function renderPosFilters() {
   renderChipBar("pos-group-chips", "pos-subgroup-chips", state.posFilter, renderPosCatalog);
 }
@@ -507,8 +658,9 @@ function renderPosCatalog() {
 
   grid.innerHTML = list
     .map((it) => {
-      const inCartQty = state.cart[it.id] || 0;
+      const inCartQty = state.cart[it.id]?.qty || 0;
       const oos = Number(it.stock) <= 0;
+      const discTag = formatAutoDiscTag(it);
       return `
       <div class="item-card pos-tile ${inCartQty ? "in-cart" : ""} ${oos ? "oos" : ""}" data-id="${it.id}">
         ${inCartQty ? `<div class="cart-qty-badge ${state.lastTappedItemId === it.id ? "badge-bounce" : ""}">${inCartQty}</div>` : ""}
@@ -517,6 +669,7 @@ function renderPosCatalog() {
           <div class="item-tags">
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
             ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
           </div>
         </div>
         <div class="item-foot">
@@ -535,7 +688,8 @@ function renderPosCatalog() {
 function addToCart(itemId, delta) {
   const item = state.items.find((x) => x.id === itemId);
   if (!item) return;
-  const current = state.cart[itemId] || 0;
+  const existing = state.cart[itemId];
+  const current = existing ? round2(existing.qty) : 0;
   const avail = round2(item.stock);
 
   if (delta > 0 && avail <= 0) {
@@ -544,7 +698,6 @@ function addToCart(itemId, delta) {
   }
 
   let next = round2(current + delta);
-  // If fractional stock remains (e.g. 0.5 kg), allow adding the exact remainder on tap
   if (delta > 0 && next > avail && current < avail) {
     next = avail;
   } else if (next > avail) {
@@ -555,8 +708,13 @@ function addToCart(itemId, delta) {
   state.lastTappedItemId = itemId;
   if (next <= 0) {
     delete state.cart[itemId];
+  } else if (!existing) {
+    state.cart[itemId] = createInitialCartEntry(item, next);
   } else {
-    state.cart[itemId] = next;
+    existing.qty = next;
+    if (existing.isAutoAmount && item.autoDiscountType === "amount") {
+      existing.discountVal = round2(round2(item.autoDiscountVal || 0) * next);
+    }
   }
 
   renderPosCatalog();
@@ -572,45 +730,119 @@ function setCartQty(itemId, rawVal) {
 
   if (isNaN(parsed) || parsed <= 0) {
     delete state.cart[itemId];
-  } else if (parsed > avail) {
-    showToast(t("qtyExceedsStock"), true);
-    state.cart[itemId] = avail;
   } else {
-    state.cart[itemId] = parsed;
+    const clamped = parsed > avail ? avail : parsed;
+    if (parsed > avail) showToast(t("qtyExceedsStock"), true);
+    if (!state.cart[itemId]) {
+      state.cart[itemId] = createInitialCartEntry(item, clamped);
+    } else {
+      state.cart[itemId].qty = clamped;
+      if (state.cart[itemId].isAutoAmount && item.autoDiscountType === "amount") {
+        state.cart[itemId].discountVal = round2(round2(item.autoDiscountVal || 0) * clamped);
+      }
+    }
   }
 
   renderPosCatalog();
   renderCart();
 }
 
+function setItemDiscount(itemId, type, val) {
+  const entry = state.cart[itemId];
+  if (!entry) return;
+  const cleanType = type === "amount" ? "amount" : "percent";
+  let cleanVal = Math.max(0, round2(val));
+  if (cleanType === "percent") cleanVal = Math.min(100, cleanVal);
+  entry.discountType = cleanType;
+  entry.discountVal = cleanVal;
+  entry.isAutoAmount = false;
+  renderCart();
+}
+
+function syncBillDiscountUI() {
+  const bd = state.billDiscount;
+  document.getElementById("bill-disc-mode-pct").classList.toggle("active", bd.type === "percent");
+  document.getElementById("bill-disc-mode-amt").classList.toggle("active", bd.type === "amount");
+  const input = document.getElementById("bill-disc-input");
+  if (document.activeElement !== input) {
+    input.value = bd.val;
+  }
+  document.getElementById("bill-disc-override").checked = Boolean(bd.overrideItemDiscounts);
+
+  document.querySelectorAll(".bill-preset-btn").forEach((btn) => {
+    const pct = Number(btn.dataset.pct);
+    btn.classList.toggle("active", bd.type === "percent" && round2(bd.val) === pct);
+  });
+}
+
 function renderCart() {
   const listEl = document.getElementById("pos-cart-items");
-  const entries = Object.entries(state.cart)
-    .map(([id, qty]) => ({ item: state.items.find((x) => x.id === id), qty }))
-    .filter((e) => e.item);
+  const billDiscSection = document.getElementById("bill-disc-section");
+  const calc = computeCartBreakdown();
 
-  let total = 0;
-  let totalQty = 0;
-
-  if (!entries.length) {
+  if (!calc.lines.length) {
     listEl.innerHTML = `<p style="color:var(--md-on-surface-variant);font-size:0.86rem;padding:12px 0;">${esc(t("cartEmpty"))}</p>`;
+    billDiscSection.classList.add("hidden");
   } else {
-    listEl.innerHTML = entries
-      .map(({ item, qty }) => {
-        const line = round2(Number(item.price) * qty);
-        total = round2(total + line);
-        totalQty = round2(totalQty + qty);
+    billDiscSection.classList.remove("hidden");
+    syncBillDiscountUI();
+
+    listEl.innerHTML = calc.lines
+      .map((line) => {
+        const { item, entry, qty, mrp, lineMrp, discountAmount, afterItemDisc, belowMinWarning, minPrice, effectiveUnitPrice } = line;
+        const overridden = calc.overrideItemDiscounts;
+        const activePct = entry.discountType === "percent" ? round2(entry.discountVal) : -1;
+
         return `
         <div class="cart-line">
-          <div style="min-width:0;flex:1;">
-            <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.name)}</div>
-            <div style="font-size:0.78rem;color:var(--md-on-surface-variant);">₹${Number(item.price).toFixed(2)} × ${qty} = <strong>₹${line.toFixed(2)}</strong></div>
+          <div class="cart-line-top">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.name)}</div>
+              <div style="font-size:0.78rem;color:var(--md-on-surface-variant);">
+                ₹${mrp.toFixed(2)} × ${qty} =
+                ${
+                  discountAmount > 0.005
+                    ? `<s style="opacity:0.65;">₹${lineMrp.toFixed(2)}</s> <strong style="color:var(--md-success);">₹${afterItemDisc.toFixed(2)}</strong>`
+                    : `<strong>₹${lineMrp.toFixed(2)}</strong>`
+                }
+              </div>
+            </div>
+            <div class="stepper">
+              <button type="button" class="step-btn cart-dec" data-id="${item.id}">−</button>
+              <input type="number" class="cart-qty-input" data-id="${item.id}" value="${qty}" min="0" step="any" aria-label="Quantity" />
+              <button type="button" class="step-btn cart-inc" data-id="${item.id}">+</button>
+            </div>
           </div>
-          <div class="stepper">
-            <button type="button" class="step-btn cart-dec" data-id="${item.id}">−</button>
-            <input type="number" class="cart-qty-input" data-id="${item.id}" value="${qty}" min="0" step="any" aria-label="Quantity" />
-            <button type="button" class="step-btn cart-inc" data-id="${item.id}">+</button>
+
+          <div class="cart-disc-row ${overridden ? "overridden" : ""}">
+            <div class="cart-disc-controls">
+              <span style="font-size:0.72rem;font-weight:700;color:var(--md-on-surface-variant);">${esc(t("itemDiscLabel"))}:</span>
+              <div class="disc-mode-group">
+                <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "percent" ? "active" : ""}" data-id="${item.id}" data-mode="percent">%</button>
+                <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "amount" ? "active" : ""}" data-id="${item.id}" data-mode="amount">₹</button>
+              </div>
+              <input type="number" class="mini-disc-input item-disc-input" data-id="${item.id}" value="${round2(entry.discountVal)}" min="0" step="any" aria-label="Item Discount" />
+              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 0 ? "active" : ""}" data-id="${item.id}" data-pct="0">0</button>
+              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 5 ? "active" : ""}" data-id="${item.id}" data-pct="5">5%</button>
+              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 10 ? "active" : ""}" data-id="${item.id}" data-pct="10">10%</button>
+              <button type="button" class="preset-pct-btn item-disc-preset ${activePct === 15 ? "active" : ""}" data-id="${item.id}" data-pct="15">15%</button>
+            </div>
           </div>
+
+          ${
+            overridden && round2(entry.discountVal) > 0
+              ? `<div style="font-size:0.71rem;color:var(--md-on-surface-variant);margin-top:4px;font-style:italic;">${esc(t("overriddenByBillDisc"))}</div>`
+              : ""
+          }
+
+          ${
+            belowMinWarning
+              ? `<div class="min-warn-chip">
+                  <span class="material-symbols-rounded">warning</span>
+                  <span>${esc(t("belowMinCartWarn"))} ₹${minPrice.toFixed(2)} (${esc(t("belowMinNet"))}: ₹${effectiveUnitPrice.toFixed(2)}/${esc(item.unit || "pcs")})</span>
+                </div>`
+              : ""
+          }
         </div>`;
       })
       .join("");
@@ -620,15 +852,50 @@ function renderCart() {
     listEl.querySelectorAll(".cart-qty-input").forEach((inp) =>
       inp.addEventListener("change", () => setCartQty(inp.dataset.id, inp.value))
     );
+    listEl.querySelectorAll(".item-disc-mode").forEach((b) =>
+      b.addEventListener("click", () => {
+        const entry = state.cart[b.dataset.id];
+        if (!entry) return;
+        setItemDiscount(b.dataset.id, b.dataset.mode, entry.discountVal);
+      })
+    );
+    listEl.querySelectorAll(".item-disc-input").forEach((inp) =>
+      inp.addEventListener("change", () => {
+        const entry = state.cart[inp.dataset.id];
+        if (!entry) return;
+        setItemDiscount(inp.dataset.id, entry.discountType, inp.value);
+      })
+    );
+    listEl.querySelectorAll(".item-disc-preset").forEach((b) =>
+      b.addEventListener("click", () => setItemDiscount(b.dataset.id, "percent", Number(b.dataset.pct)))
+    );
   }
 
-  document.getElementById("pos-grand-total").textContent = `₹${total.toFixed(2)}`;
-  document.getElementById("complete-sale-btn").disabled = entries.length === 0;
+  // Summary totals
+  const hasAnyDisc = calc.totalDiscount > 0.005;
+  document.getElementById("cart-mrp-row").classList.toggle("hidden", !hasAnyDisc);
+  document.getElementById("cart-disc-row").classList.toggle("hidden", !hasAnyDisc);
+  document.getElementById("pos-marked-total").textContent = `₹${calc.markedSubtotal.toFixed(2)}`;
+  document.getElementById("pos-total-discount").textContent = `−₹${calc.totalDiscount.toFixed(2)}`;
+  document.getElementById("pos-grand-total").textContent = `₹${calc.grandTotal.toFixed(2)}`;
+  document.getElementById("complete-sale-btn").disabled = calc.lines.length === 0;
 
+  // Below-min-price banner
+  const minBanner = document.getElementById("pos-below-min-banner");
+  if (calc.belowMinCount > 0) {
+    minBanner.classList.remove("hidden");
+    document.getElementById("pos-below-min-text").textContent = `${t("belowMinBannerTitle")} ${calc.belowMinCount} ${t("belowMinBannerSuffix")}`;
+  } else {
+    minBanner.classList.add("hidden");
+  }
+
+  // Mobile floating cart pill
+  const totalQty = round2(calc.lines.reduce((acc, x) => acc + x.qty, 0));
   const fab = document.getElementById("mobile-cart-fab");
-  if (entries.length > 0) {
+  if (calc.lines.length > 0) {
     fab.classList.remove("hidden");
-    document.getElementById("mobile-cart-summary").textContent = `${totalQty} ${t("itemsWord")} • ₹${total.toFixed(2)}`;
+    const warnIcon = calc.belowMinCount > 0 ? "⚠️ " : "";
+    document.getElementById("mobile-cart-summary").textContent = `${warnIcon}${totalQty} ${t("itemsWord")} • ₹${calc.grandTotal.toFixed(2)}`;
   } else {
     fab.classList.add("hidden");
     closeMobileCart();
@@ -636,10 +903,12 @@ function renderCart() {
 }
 
 async function completeSale() {
-  const entries = Object.entries(state.cart)
-    .map(([id, qty]) => ({ item: state.items.find((x) => x.id === id), qty }))
-    .filter((e) => e.item);
-  if (!entries.length || !state.user) return;
+  const calc = computeCartBreakdown();
+  if (!calc.lines.length || !state.user) return;
+
+  if (calc.belowMinCount > 0) {
+    if (!confirm(t("confirmBelowMinSale"))) return;
+  }
 
   const btn = document.getElementById("complete-sale-btn");
   btn.disabled = true;
@@ -652,17 +921,24 @@ async function completeSale() {
     const nextNo = Math.max(1, Math.floor(Number(state.invoiceConfig.nextInvoiceNo || 1001)));
     const invoiceNo = `${prefix}${nextNo}`;
 
-    const saleItems = entries.map(({ item, qty }) => ({
-      id: item.id,
-      name: item.name,
-      unit: item.unit || "pcs",
-      sizeTag: item.sizeTag || "",
-      qty: round2(qty),
-      price: round2(item.price),
-      lineTotal: round2(Number(item.price) * qty)
+    const saleItems = calc.lines.map((line) => ({
+      id: line.item.id,
+      name: line.item.name,
+      unit: line.item.unit || "pcs",
+      sizeTag: line.item.sizeTag || "",
+      qty: line.qty,
+      mrp: line.mrp,
+      price: line.mrp,
+      minPrice: line.minPrice,
+      lineMrp: line.lineMrp,
+      discountType: line.discountType,
+      discountVal: line.discountVal,
+      discountAmount: line.discountAmount,
+      lineTotal: line.afterItemDisc,
+      netUnitPrice: line.effectiveUnitPrice,
+      belowMinWarning: line.belowMinWarning
     }));
 
-    const total = round2(saleItems.reduce((acc, x) => acc + x.lineTotal, 0));
     const unitsCount = round2(saleItems.reduce((acc, x) => acc + x.qty, 0));
     const mode = ["Cash", "UPI", "Card"].includes(state.paymentMode) ? state.paymentMode : "Cash";
     const modeKey = mode.toLowerCase();
@@ -676,7 +952,14 @@ async function completeSale() {
       customerName: document.getElementById("pos-cust-name").value.trim(),
       customerPhone: document.getElementById("pos-cust-phone").value.trim(),
       items: saleItems,
-      total,
+      subtotal: calc.markedSubtotal,
+      itemDiscountTotal: calc.itemDiscountTotal,
+      billDiscountType: calc.billDiscountType,
+      billDiscountVal: calc.billDiscountVal,
+      billDiscountAmount: calc.billDiscountAmount,
+      overrideItemDiscounts: calc.overrideItemDiscounts,
+      totalDiscount: calc.totalDiscount,
+      total: calc.grandTotal,
       paymentMode: mode
     };
 
@@ -694,10 +977,11 @@ async function completeSale() {
     batch.set(
       doc(db, `stores/${uid}/dailyReports/${today}`),
       {
-        revenue: increment(total),
+        revenue: increment(calc.grandTotal),
         orders: increment(1),
-        [modeKey]: increment(total),
-        unitsSold: increment(unitsCount)
+        [modeKey]: increment(calc.grandTotal),
+        unitsSold: increment(unitsCount),
+        totalDiscount: increment(calc.totalDiscount)
       },
       { merge: true }
     );
@@ -710,7 +994,9 @@ async function completeSale() {
 
     await batch.commit();
 
+    // Reset cart & bill discount
     state.cart = {};
+    state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: false };
     document.getElementById("pos-cust-name").value = "";
     document.getElementById("pos-cust-phone").value = "";
     closeMobileCart();
@@ -757,6 +1043,7 @@ async function voidSale(saleId, btnEl) {
     const rawMode = String(sale.paymentMode || "Cash").toLowerCase();
     const modeKey = ["cash", "upi", "card"].includes(rawMode) ? rawMode : "cash";
     const totalVal = round2(sale.total || 0);
+    const discVal = round2(sale.totalDiscount || 0);
 
     batch.set(
       doc(db, `stores/${uid}/dailyReports/${sale.date}`),
@@ -764,7 +1051,8 @@ async function voidSale(saleId, btnEl) {
         revenue: increment(-totalVal),
         orders: increment(-1),
         [modeKey]: increment(-totalVal),
-        unitsSold: increment(-unitsCount)
+        unitsSold: increment(-unitsCount),
+        totalDiscount: increment(-discVal)
       },
       { merge: true }
     );
@@ -795,8 +1083,10 @@ function renderManageItems() {
   }
 
   grid.innerHTML = list
-    .map(
-      (it) => `
+    .map((it) => {
+      const discTag = formatAutoDiscTag(it);
+      const minPrice = round2(it.minPrice || 0);
+      return `
       <div class="item-card">
         <div>
           <div class="item-name">${esc(it.name)}</div>
@@ -804,6 +1094,8 @@ function renderManageItems() {
             ${it.group ? `<span class="mini-tag">${esc(it.group)}</span>` : ""}
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
             ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${minPrice > 0 ? `<span class="mini-tag min-tag">${esc(t("minPriceBadge"))} ₹${minPrice}</span>` : ""}
+            ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
           </div>
         </div>
         <div class="item-foot">
@@ -815,8 +1107,8 @@ function renderManageItems() {
             </button>
           </div>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   grid.querySelectorAll(".edit-item-trigger").forEach((btn) => {
@@ -911,11 +1203,40 @@ async function saveTaxonomy(groupsObj) {
 }
 
 // ---------- MODALS: ITEM & RESTOCK ----------
+function updateItemModalPricingHint() {
+  const mrp = safeMoney(document.getElementById("item-price").value);
+  const minP = safeMoney(document.getElementById("item-min-price").value);
+  const dType = document.getElementById("item-auto-disc-type").value;
+  const dValWrap = document.getElementById("item-auto-disc-val-wrap");
+  const dValInput = document.getElementById("item-auto-disc-val");
+  const hintBox = document.getElementById("item-net-hint");
+
+  dValWrap.style.opacity = dType === "none" ? "0.45" : "1";
+  dValInput.disabled = dType === "none";
+
+  let dVal = Math.max(0, round2(dValInput.value));
+  if (dType === "percent") dVal = Math.min(100, dVal);
+
+  let net = mrp;
+  if (dType === "percent" && dVal > 0) net = round2(mrp - (mrp * dVal) / 100);
+  else if (dType === "amount" && dVal > 0) net = round2(Math.max(0, mrp - dVal));
+
+  const showHint = mrp > 0 && (dType !== "none" && dVal > 0 || (minP > 0 && minP > mrp));
+  if (!showHint) {
+    hintBox.classList.add("hidden");
+    return;
+  }
+
+  const belowMin = minP > 0 && net < minP;
+  hintBox.className = `inline-hint-box ${belowMin ? "warn" : ""}`;
+  hintBox.innerHTML = `<span>${esc(t("autoNetPreview"))}: <strong>₹${net.toFixed(2)}</strong></span>${
+    belowMin ? `<span>⚠️ ${esc(t("minPriceWarnInline"))} (Min ₹${minP.toFixed(2)})</span>` : ""
+  }`;
+}
+
 function populateItemDropdowns(selectedGroup = "", selectedSub = "") {
   let groups = Object.keys(state.taxonomy.groups || {});
-  if (!groups.length) {
-    groups = ["General"];
-  }
+  if (!groups.length) groups = ["General"];
   if (selectedGroup && !groups.includes(selectedGroup)) {
     groups = [selectedGroup, ...groups];
   }
@@ -964,11 +1285,15 @@ function openItemModal(itemId = null) {
   document.getElementById("item-edit-id").value = existing ? existing.id : "";
   document.getElementById("item-name").value = existing ? existing.name : "";
   document.getElementById("item-price").value = existing ? existing.price : "";
+  document.getElementById("item-min-price").value = existing && existing.minPrice ? existing.minPrice : "";
+  document.getElementById("item-auto-disc-type").value = existing?.autoDiscountType || "none";
+  document.getElementById("item-auto-disc-val").value = existing?.autoDiscountVal ?? 0;
   document.getElementById("item-stock").value = existing ? existing.stock : "";
   document.getElementById("item-min-stock").value = existing ? existing.minStock ?? 5 : 5;
   document.getElementById("item-size-tag").value = existing ? existing.sizeTag || "" : "";
   if (existing?.unit) document.getElementById("item-unit").value = existing.unit;
 
+  updateItemModalPricingHint();
   titleEl.textContent = existing ? t("editItemTitle") : t("addItemTitle");
   delBtn.classList.toggle("hidden", !existing);
   modal.classList.remove("hidden");
@@ -1004,6 +1329,7 @@ function populateInvoiceForm() {
   document.getElementById("tg-upi").checked = tg.upiId !== false;
   document.getElementById("tg-customer").checked = tg.customer !== false;
   document.getElementById("tg-payment").checked = tg.payment !== false;
+  document.getElementById("tg-discounts").checked = tg.discounts !== false;
   document.getElementById("tg-footer").checked = tg.footer !== false;
 }
 
@@ -1026,6 +1352,7 @@ function readInvoiceForm() {
       upiId: document.getElementById("tg-upi").checked,
       customer: document.getElementById("tg-customer").checked,
       payment: document.getElementById("tg-payment").checked,
+      discounts: document.getElementById("tg-discounts").checked,
       footer: document.getElementById("tg-footer").checked
     }
   };
@@ -1035,14 +1362,22 @@ function getSampleSale(cfg) {
   return {
     invoiceNo: `${cfg.prefix || "INV-"}${cfg.nextInvoiceNo || 1001}`,
     displayTime: new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
+    createdAtMs: Date.now(),
     customerName: "Rahul Verma",
     customerPhone: "9876543210",
     paymentMode: "UPI",
     items: [
-      { name: "Sample Item A", qty: 2, unit: "pcs", price: 120, lineTotal: 240 },
-      { name: "Sample Item B", qty: 1, unit: "pkt", price: 85, lineTotal: 85 }
+      { name: "Sample Item A", qty: 2, unit: "pcs", mrp: 150, price: 150, lineMrp: 300, discountType: "percent", discountVal: 10, discountAmount: 30, lineTotal: 270 },
+      { name: "Sample Item B", qty: 1, unit: "pkt", mrp: 100, price: 100, lineMrp: 100, discountType: "percent", discountVal: 0, discountAmount: 0, lineTotal: 100 }
     ],
-    total: 325
+    subtotal: 400,
+    itemDiscountTotal: 30,
+    billDiscountType: "percent",
+    billDiscountVal: 5,
+    billDiscountAmount: 18.5,
+    overrideItemDiscounts: false,
+    totalDiscount: 48.5,
+    total: 351.5
   };
 }
 
@@ -1057,7 +1392,7 @@ function openInvoiceModal(sale) {
   document.getElementById("invoice-modal").classList.remove("hidden");
 }
 
-// ---------- CSV BACKUP ----------
+// ---------- CSV BACKUP (WITH SHOP NAME + DATE + TIME IN FILENAME) ----------
 function downloadCSV(filename, rows) {
   const csv = rows
     .map((r) => r.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
@@ -1107,6 +1442,12 @@ function renderAllViews() {
   renderManageItems();
   renderGroupsManager();
   renderLiveInvoicePreview();
+  if (state.activeInvoiceSale && !document.getElementById("invoice-modal").classList.contains("hidden")) {
+    document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(
+      state.activeInvoiceSale,
+      state.invoiceConfig
+    );
+  }
 }
 
 // ---------- EVENT LISTENERS & BOOTSTRAP ----------
@@ -1161,12 +1502,13 @@ function wireEvents() {
     state.invoiceConfig = getDefaultInvoiceConfig();
     state.items = [];
     state.sales = [];
-    state.dailyReport = { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 };
+    state.dailyReport = { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0, totalDiscount: 0 };
     state.reportDate = getLocalDateISO();
     state.homeFilter = { search: "", group: "", subgroup: "", lowOnly: false };
     state.posFilter = { search: "", group: "", subgroup: "" };
     state.manageSearch = "";
     state.cart = {};
+    state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: false };
     state.activeInvoiceSale = null;
 
     ["home-search", "pos-search", "manage-search", "pos-cust-name", "pos-cust-phone", "auth-password"].forEach((id) => {
@@ -1185,7 +1527,6 @@ function wireEvents() {
     await signOut(auth);
   });
 
-  // Close any open modal on backdrop click or Escape key
   ["item-modal", "restock-modal", "invoice-modal"].forEach((id) => {
     const backdrop = document.getElementById(id);
     backdrop.addEventListener("click", (e) => {
@@ -1226,6 +1567,37 @@ function wireEvents() {
     state.posFilter.search = e.target.value;
     renderPosCatalog();
   });
+
+  // Overall Bill Discount controls
+  document.getElementById("bill-disc-mode-pct").addEventListener("click", () => {
+    state.billDiscount.type = "percent";
+    state.billDiscount.val = Math.min(100, Math.max(0, round2(state.billDiscount.val)));
+    renderCart();
+  });
+  document.getElementById("bill-disc-mode-amt").addEventListener("click", () => {
+    state.billDiscount.type = "amount";
+    state.billDiscount.val = Math.max(0, round2(state.billDiscount.val));
+    renderCart();
+  });
+  document.querySelectorAll(".bill-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.billDiscount.type = "percent";
+      state.billDiscount.val = Number(btn.dataset.pct);
+      document.getElementById("bill-disc-input").value = state.billDiscount.val;
+      renderCart();
+    });
+  });
+  document.getElementById("bill-disc-input").addEventListener("input", (e) => {
+    let val = Math.max(0, round2(e.target.value));
+    if (state.billDiscount.type === "percent") val = Math.min(100, val);
+    state.billDiscount.val = val;
+    renderCart();
+  });
+  document.getElementById("bill-disc-override").addEventListener("change", (e) => {
+    state.billDiscount.overrideItemDiscounts = e.target.checked;
+    renderCart();
+  });
+
   document.querySelectorAll(".pay-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.paymentMode = btn.dataset.pay;
@@ -1246,21 +1618,33 @@ function wireEvents() {
   document.getElementById("close-item-modal").addEventListener("click", () => document.getElementById("item-modal").classList.add("hidden"));
   document.getElementById("cancel-item-modal").addEventListener("click", () => document.getElementById("item-modal").classList.add("hidden"));
 
+  ["item-price", "item-min-price", "item-auto-disc-type", "item-auto-disc-val"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", updateItemModalPricingHint);
+    document.getElementById(id).addEventListener("change", updateItemModalPricingHint);
+  });
+
   document.getElementById("item-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const saveBtn = document.getElementById("save-item-btn");
     saveBtn.disabled = true;
     try {
       const editId = document.getElementById("item-edit-id").value;
+      const autoDiscType = document.getElementById("item-auto-disc-type").value;
+      let autoDiscVal = autoDiscType === "none" ? 0 : Math.max(0, round2(document.getElementById("item-auto-disc-val").value));
+      if (autoDiscType === "percent") autoDiscVal = Math.min(100, autoDiscVal);
+
       const payload = {
         name: document.getElementById("item-name").value.trim(),
         group: document.getElementById("item-group").value,
         subgroup: document.getElementById("item-subgroup").value,
-        price: round2(document.getElementById("item-price").value),
+        price: safeMoney(document.getElementById("item-price").value),
+        minPrice: safeMoney(document.getElementById("item-min-price").value),
+        autoDiscountType: autoDiscVal > 0 ? autoDiscType : "none",
+        autoDiscountVal: autoDiscVal,
         unit: document.getElementById("item-unit").value,
         sizeTag: document.getElementById("item-size-tag").value.trim(),
-        stock: round2(document.getElementById("item-stock").value),
-        minStock: round2(document.getElementById("item-min-stock").value || 5),
+        stock: safeMoney(document.getElementById("item-stock").value),
+        minStock: safeMoney(document.getElementById("item-min-stock").value || 5),
         updatedAt: serverTimestamp()
       };
 
@@ -1338,18 +1722,31 @@ function wireEvents() {
     }
   });
 
-  // CSV Exports
+  // CSV Exports (with Shop Name + Date + Time in Filename)
   document.getElementById("export-inv-csv-btn").addEventListener("click", () => {
     const rows = [
-      ["Name", "Group", "Subgroup", "Size/Tag", "Price", "Unit", "Stock", "MinStock"],
-      ...state.items.map((i) => [i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.unit, i.stock, i.minStock])
+      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
+      ...state.items.map((i) => [
+        i.name,
+        i.group,
+        i.subgroup,
+        i.sizeTag || "",
+        i.price,
+        i.minPrice || 0,
+        i.autoDiscountType || "none",
+        i.autoDiscountVal || 0,
+        i.unit,
+        i.stock,
+        i.minStock
+      ])
     ];
-    downloadCSV(`SarthiPOS-inventory-${getLocalDateISO()}.csv`, rows);
+    const fname = buildStampedFilename(getActiveShopName(), "Inventory", "csv");
+    downloadCSV(fname, rows);
   });
 
   document.getElementById("export-sales-csv-btn").addEventListener("click", () => {
     const rows = [
-      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "Total", "Items"],
+      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "Items"],
       ...state.sales.map((s) => [
         s.invoiceNo,
         s.date,
@@ -1357,11 +1754,14 @@ function wireEvents() {
         s.customerName || "",
         s.customerPhone || "",
         s.paymentMode,
+        s.subtotal ?? s.total,
+        s.totalDiscount ?? 0,
         s.total,
-        (s.items || []).map((x) => `${x.name} x${x.qty}`).join(" | ")
+        (s.items || []).map((x) => `${x.name} x${x.qty} (MRP:${x.mrp ?? x.price})`).join(" | ")
       ])
     ];
-    downloadCSV(`SarthiPOS-sales-${state.reportDate}.csv`, rows);
+    const fname = buildStampedFilename(getActiveShopName(), `Sales-${state.reportDate}`, "csv");
+    downloadCSV(fname, rows);
   });
 
   // Customize Invoice form
@@ -1425,6 +1825,7 @@ if (!isFirebaseConfigured()) {
       state.items = [];
       state.sales = [];
       state.cart = {};
+      state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: false };
       document.getElementById("app-shell").classList.add("hidden");
       document.getElementById("auth-screen").classList.remove("hidden");
     }

@@ -172,10 +172,10 @@
           </div>
         </section>
 
-        <!-- TAB 2: POS (FAST BILLING) -->
+        <!-- TAB 2: POS (FAST BILLING + SMART DISCOUNTS) -->
         <section id="view-pos" class="view-section hidden pop-in">
           <div class="pos-layout">
-            <div>
+            <div class="pos-catalog-col">
               <div class="section-head">
                 <h2 class="section-title" data-i18n="posCatalog">Tap Items to Add</h2>
               </div>
@@ -198,7 +198,31 @@
                   <span class="material-symbols-rounded">close</span>
                 </button>
               </div>
+
               <div id="pos-cart-items" class="cart-list"></div>
+
+              <!-- OVERALL BILL DISCOUNT -->
+              <div id="bill-disc-section" class="bill-disc-box hidden">
+                <div class="bill-disc-head">
+                  <span data-i18n="billDiscountTitle">Overall Bill Discount</span>
+                  <div class="disc-mode-group">
+                    <button type="button" class="disc-mode-btn active" id="bill-disc-mode-pct">%</button>
+                    <button type="button" class="disc-mode-btn" id="bill-disc-mode-amt">₹</button>
+                  </div>
+                </div>
+                <div class="bill-disc-presets">
+                  <button type="button" class="preset-pct-btn bill-preset-btn active" data-pct="0">0%</button>
+                  <button type="button" class="preset-pct-btn bill-preset-btn" data-pct="5">5%</button>
+                  <button type="button" class="preset-pct-btn bill-preset-btn" data-pct="10">10%</button>
+                  <button type="button" class="preset-pct-btn bill-preset-btn" data-pct="15">15%</button>
+                  <button type="button" class="preset-pct-btn bill-preset-btn" data-pct="20">20%</button>
+                  <input type="number" id="bill-disc-input" class="mini-disc-input" value="0" min="0" step="any" aria-label="Bill Discount" />
+                </div>
+                <label class="bill-disc-override">
+                  <input type="checkbox" id="bill-disc-override" />
+                  <span data-i18n="cancelItemDiscountsLabel">Cancel individual item discounts</span>
+                </label>
+              </div>
 
               <div class="field" style="margin-bottom:8px;">
                 <input type="text" id="pos-cust-name" data-i18n-placeholder="customerNamePlaceholder" placeholder="Customer Name (optional)" />
@@ -214,9 +238,24 @@
                 <button type="button" class="pay-pill" data-pay="Card" data-i18n="card">Card</button>
               </div>
 
-              <div class="cart-total-row">
-                <span data-i18n="grandTotal">Grand Total</span>
-                <span id="pos-grand-total">₹0.00</span>
+              <div class="cart-summary-box">
+                <div id="cart-mrp-row" class="cart-sub-row hidden">
+                  <span data-i18n="markedTotalLabel">Marked Total (MRP)</span>
+                  <span id="pos-marked-total">₹0.00</span>
+                </div>
+                <div id="cart-disc-row" class="cart-sub-row disc hidden">
+                  <span data-i18n="totalDiscountLabel">Total Discount</span>
+                  <span id="pos-total-discount">−₹0.00</span>
+                </div>
+                <div class="cart-total-row">
+                  <span data-i18n="grandTotal">Grand Total</span>
+                  <span id="pos-grand-total">₹0.00</span>
+                </div>
+              </div>
+
+              <div id="pos-below-min-banner" class="below-min-banner hidden">
+                <span class="material-symbols-rounded">warning</span>
+                <span id="pos-below-min-text"></span>
               </div>
 
               <button type="button" class="btn btn-primary btn-full" id="complete-sale-btn">
@@ -334,6 +373,7 @@
                 <label class="switch-pill"><span data-i18n="toggleUpi">UPI ID</span><input type="checkbox" id="tg-upi" /></label>
                 <label class="switch-pill"><span data-i18n="toggleCustomer">Customer</span><input type="checkbox" id="tg-customer" /></label>
                 <label class="switch-pill"><span data-i18n="togglePayment">Payment</span><input type="checkbox" id="tg-payment" /></label>
+                <label class="switch-pill"><span data-i18n="toggleDiscounts">MRP & Discounts</span><input type="checkbox" id="tg-discounts" /></label>
                 <label class="switch-pill"><span data-i18n="toggleFooter">Footer Note</span><input type="checkbox" id="tg-footer" /></label>
               </div>
 
@@ -384,18 +424,40 @@
         </div>
         <div class="form-grid-2">
           <div class="field">
-            <label for="item-price" data-i18n="priceLabel">Selling Price (₹)</label>
+            <label for="item-price" data-i18n="priceLabel">Listing Price / MRP (₹)</label>
             <input type="number" id="item-price" min="0" step="0.01" required />
           </div>
+          <div class="field">
+            <label for="item-min-price" data-i18n="minPriceLabel">Min Selling Price (₹, optional)</label>
+            <input type="number" id="item-min-price" min="0" step="0.01" placeholder="0" />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="item-auto-disc-type" data-i18n="autoDiscLabel">Auto Discount per Item (optional)</label>
+            <select id="item-auto-disc-type">
+              <option value="none" data-i18n="autoDiscNone">None</option>
+              <option value="percent" data-i18n="autoDiscPercent">Percent (%)</option>
+              <option value="amount" data-i18n="autoDiscAmount">Flat (₹ / unit)</option>
+            </select>
+          </div>
+          <div class="field" id="item-auto-disc-val-wrap">
+            <label for="item-auto-disc-val" data-i18n="autoDiscValLabel">Discount Value</label>
+            <input type="number" id="item-auto-disc-val" min="0" step="0.01" value="0" />
+          </div>
+        </div>
+        <div id="item-net-hint" class="inline-hint-box hidden"></div>
+
+        <div class="form-grid-2">
           <div class="field">
             <label for="item-unit" data-i18n="unitLabel">Unit</label>
             <select id="item-unit"></select>
           </div>
-        </div>
-        <div class="field hidden" id="item-size-wrap">
-          <label for="item-size-tag" data-i18n="sizeTagLabel">Size / Variant (optional)</label>
-          <input type="text" id="item-size-tag" list="size-datalist" placeholder="M / L / XL" />
-          <datalist id="size-datalist"></datalist>
+          <div class="field hidden" id="item-size-wrap">
+            <label for="item-size-tag" data-i18n="sizeTagLabel">Size / Variant (optional)</label>
+            <input type="text" id="item-size-tag" list="size-datalist" placeholder="M / L / XL" />
+            <datalist id="size-datalist"></datalist>
+          </div>
         </div>
         <div class="form-grid-2">
           <div class="field">
