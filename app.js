@@ -45,7 +45,7 @@ import {
 // Paste the ONE Superadmin User UID from Firebase Console -> Authentication -> Users
 // (Must match the exact same UID in firestore.rules)
 // =====================================================================
-const SUPERADMIN_UID = "PASTE_SUPERADMIN_UID_HERE";
+const SUPERADMIN_UID = "nDXrYVbttjTPqMhWPKLOwH5QL0n2";
 
 function isSuperAdminUser(user) {
   return Boolean(
