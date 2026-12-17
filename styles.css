@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v5) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v7) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -1095,9 +1095,12 @@ input:focus, select:focus, textarea:focus {
 
 .pay-pills {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
   margin-bottom: 12px;
+}
+@media (min-width: 440px) {
+  .pay-pills { grid-template-columns: repeat(4, 1fr); }
 }
 
 .pay-pill {
@@ -1598,4 +1601,245 @@ input:focus, select:focus, textarea:focus {
   font-size: 0.92rem;
   font-weight: 800;
   word-break: break-word;
+}
+
+
+/* v7 Enhancements: Help Button, Day/Month Switch, Smart Payment Split Card, Udhaar, Edit Bill, Modules */
+.title-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.help-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid var(--md-outline-variant);
+  background: var(--md-surface-low);
+  color: var(--md-on-surface-variant);
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.82rem;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.2s var(--spring);
+}
+
+.help-btn:hover {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: var(--md-primary);
+}
+
+.help-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.help-list li {
+  background: var(--md-surface-low);
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 0.88rem;
+  line-height: 1.48;
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+
+.help-step-dot {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-size: 0.75rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+}
+
+.period-toggle {
+  display: inline-flex;
+  background: var(--md-surface-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--radius-pill);
+  padding: 3px;
+  gap: 3px;
+}
+
+.period-btn {
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.2s var(--spring);
+}
+
+.period-btn.active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+
+/* Line-by-line Payment Split inside KPI Card */
+.pay-split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.pay-split-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.pay-split-row span:first-child {
+  color: var(--md-on-surface-variant);
+}
+
+.pay-split-row.udhaar-row {
+  color: var(--md-warn);
+}
+
+.pay-split-row.udhaar-row span:first-child {
+  color: var(--md-warn);
+}
+
+/* Udhaar Pills, Warnings & Edit Bill Banner */
+.pay-pill.udhaar-pill.active {
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+  border-color: var(--md-warn);
+}
+
+.udhaar-tag {
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+}
+
+.edited-tag {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.misc-tag {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.udhaar-notice-box {
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+  border: 1.5px dashed var(--md-warn);
+  border-radius: 14px;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.4;
+  margin-bottom: 12px;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.edit-bill-banner {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+/* Modal WhatsApp Phone Input Strip */
+.modal-wa-phone-box {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: var(--md-surface-low);
+  border: 1px solid var(--md-outline-variant);
+}
+
+.modal-wa-phone-box label {
+  display: block;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--md-on-surface-variant);
+  margin-bottom: 5px;
+}
+
+/* Settings Stack & Shop Modules */
+.settings-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+@media (min-width: 840px) {
+  .settings-top-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.module-preview-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.online-modules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.online-module-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--md-surface-low);
+  border: 1px solid var(--md-outline-variant);
+}
+
+.preset-grid.locked {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.btn-wa-text {
+  background: #075e54;
+  color: #ffffff;
+}
+
+.btn-wa-text:hover {
+  background: #054a42;
 }

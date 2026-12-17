@@ -36,6 +36,8 @@ import {
   buildInvoiceHTML,
   downloadInvoicePDF,
   shareInvoiceWhatsApp,
+  sendInvoiceWhatsAppText,
+  normalizeWaPhone,
   downloadDailyReportPDF,
   printInvoice
 } from "./invoice.js";
@@ -91,6 +93,12 @@ function getLocalDateISO(d = new Date()) {
   return `${y}-${m}-${day}`;
 }
 
+function getLocalMonthISO(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
+}
+
 function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -104,7 +112,7 @@ function showToast(msg, isError = false) {
   el.textContent = msg;
   el.className = `toast ${isError ? "error" : ""}`;
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => el.classList.add("hidden"), 3400);
+  showToast._timer = setTimeout(() => el.classList.add("hidden"), 3500);
 }
 
 function getActiveShopName() {
@@ -113,6 +121,40 @@ function getActiveShopName() {
 
 function getActiveDiscountPresets() {
   return parseDiscountPresets(state.invoiceConfig?.discountPresets);
+}
+
+function normalizePayMode(mode) {
+  const allowed = ["Cash", "UPI", "Card", "Udhaar"];
+  return allowed.includes(mode) ? mode : "Cash";
+}
+
+function aggregateSalesSummary(salesArr) {
+  const out = {
+    revenue: 0,
+    orders: salesArr.length,
+    cash: 0,
+    upi: 0,
+    card: 0,
+    udhaar: 0,
+    unitsSold: 0,
+    totalDiscount: 0,
+    profit: 0,
+    hasCostData: false
+  };
+  for (const s of salesArr) {
+    const tot = safeMoney(s.total);
+    out.revenue = round2(out.revenue + tot);
+    const mk = normalizePayMode(s.paymentMode).toLowerCase();
+    out[mk] = round2((out[mk] || 0) + tot);
+    out.totalDiscount = round2(out.totalDiscount + safeMoney(s.totalDiscount));
+    const units = (s.items || []).reduce((acc, x) => acc + round2(x.qty), 0);
+    out.unitsSold = round2(out.unitsSold + units);
+    if (typeof s.totalProfit === "number" && safeMoney(s.totalCost) > 0) {
+      out.hasCostData = true;
+      out.profit = round2(out.profit + round2(s.totalProfit));
+    }
+  }
+  return out;
 }
 
 // ---------- APP STATE ----------
@@ -124,23 +166,29 @@ const state = {
   authMode: "login",
   selectedPreset: "kirana",
   googleSelectedPreset: "kirana",
+  settingsSelectedPreset: "kirana",
+  stagedModule: null,
   profile: null,
   taxonomy: { groups: {} },
   invoiceConfig: getDefaultInvoiceConfig(),
   items: [],
   sales: [],
-  dailyReport: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0, totalDiscount: 0 },
+  reportMode: "day", // "day" | "month"
   reportDate: getLocalDateISO(),
+  reportMonth: getLocalMonthISO(),
+  periodSummary: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, udhaar: 0, unitsSold: 0, totalDiscount: 0, profit: 0, hasCostData: false },
   homeFilter: { search: "", group: "", subgroup: "", lowOnly: false },
   posFilter: { search: "", group: "", subgroup: "" },
   manageSearch: "",
-  // cart[itemId] = { qty, discountType: "percent"|"amount", discountVal: number, isAutoAmount: boolean }
+  // cart[key] = { qty, discountType, discountVal, isAutoAmount, isMisc?, miscItem?: { name, price, unit } }
   cart: {},
-  // Default: single discount mode ON (overrideItemDiscounts = true when bill discount > 0)
   billDiscount: { type: "percent", val: 0, overrideItemDiscounts: true },
   paymentMode: "Cash",
+  editingSale: null, // Holds full original sale when editing a previous bill
+  settleMode: "Cash",
   activeInvoiceSale: null,
   activeInvoiceConfig: null,
+  activeInvoiceIsAdminView: false,
   lastTappedItemId: null,
   unsubs: [],
   admin: {
@@ -148,24 +196,39 @@ const state = {
     search: "",
     selectedUid: null,
     subtab: "bills",
+    periodMode: "day",
     date: getLocalDateISO(),
+    month: getLocalMonthISO(),
     profile: null,
     invoiceConfig: null,
     taxonomy: { groups: {} },
     items: [],
     sales: [],
-    dailyReport: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 },
+    periodSummary: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, udhaar: 0, unitsSold: 0, totalDiscount: 0, profit: 0, hasCostData: false },
     invSearch: ""
   }
 };
 
-// ---------- SMART PRICING & DISCOUNT ENGINE ----------
+// ---------- SMART PRICING, STOCK & DISCOUNT ENGINE ----------
 function formatAutoDiscTag(it) {
   const type = it.autoDiscountType || "none";
   const val = round2(it.autoDiscountVal || 0);
   if (type === "none" || val <= 0) return "";
   if (type === "percent") return `${val}% ${t("offWord")}`;
   return `₹${val} ${t("offWord")}`;
+}
+
+function getOriginalQtyInEditingSale(itemId) {
+  if (!state.editingSale) return 0;
+  return round2(
+    (state.editingSale.items || [])
+      .filter((x) => !x.isMisc && x.id === itemId)
+      .reduce((acc, x) => acc + round2(x.qty), 0)
+  );
+}
+
+function getEffectiveAvailableStock(item) {
+  return round2(safeMoney(item.stock) + getOriginalQtyInEditingSale(item.id));
 }
 
 function createInitialCartEntry(item, qty) {
@@ -186,19 +249,40 @@ function computeCartBreakdown() {
   if (billType === "percent") billVal = Math.min(100, billVal);
 
   const hasBillDiscount = billVal > 0;
-  // IMPORTANT: Single-discount override ONLY suspends item discounts when an overall bill discount (>0) is actually entered!
   const effectiveOverride = hasBillDiscount && Boolean(state.billDiscount.overrideItemDiscounts);
 
   const lines = [];
   let markedSubtotal = 0;
   let itemDiscountTotal = 0;
 
-  for (const [itemId, entry] of Object.entries(state.cart)) {
-    const item = state.items.find((x) => x.id === itemId);
-    if (!item || !entry || round2(entry.qty) <= 0) continue;
+  for (const [cartKey, entry] of Object.entries(state.cart)) {
+    if (!entry || round2(entry.qty) <= 0) continue;
+
+    let item = null;
+    const isMisc = Boolean(entry.isMisc);
+    if (isMisc) {
+      item = {
+        id: cartKey,
+        name: entry.miscItem?.name || "Custom Item",
+        price: safeMoney(entry.miscItem?.price),
+        costPrice: 0,
+        minPrice: 0,
+        unit: entry.miscItem?.unit || "pcs",
+        sizeTag: "",
+        isMisc: true
+      };
+    } else {
+      item = state.items.find((x) => x.id === cartKey);
+      // Fallback for deleted legacy item when editing an old bill
+      if (!item && entry.snapshotItem) {
+        item = entry.snapshotItem;
+      }
+    }
+    if (!item) continue;
 
     const qty = round2(entry.qty);
     const mrp = safeMoney(item.price);
+    const costPrice = safeMoney(item.costPrice || 0);
     const minPrice = safeMoney(item.minPrice || 0);
     const lineMrp = round2(mrp * qty);
 
@@ -220,10 +304,13 @@ function computeCartBreakdown() {
     itemDiscountTotal = round2(itemDiscountTotal + discountAmount);
 
     lines.push({
+      cartKey,
+      isMisc,
       item,
       entry,
       qty,
       mrp,
+      costPrice,
       minPrice,
       lineMrp,
       discountType,
@@ -232,6 +319,7 @@ function computeCartBreakdown() {
       discountAmount,
       afterItemDisc,
       effectiveUnitPrice: qty > 0 ? round2(afterItemDisc / qty) : mrp,
+      lineProfit: 0,
       belowMinWarning: false,
       doubleDiscountWarning: false
     });
@@ -253,16 +341,27 @@ function computeCartBreakdown() {
 
   let belowMinCount = 0;
   let doubleDiscountCount = 0;
+  let totalCost = 0;
+  let totalProfit = 0;
 
   for (const line of lines) {
     const shareOfBillDisc =
       subtotalAfterItemDisc > 0 && billDiscountAmount > 0
         ? (line.afterItemDisc / subtotalAfterItemDisc) * billDiscountAmount
         : 0;
-    const effectiveLineNet = Math.max(0, line.afterItemDisc - shareOfBillDisc);
+    const effectiveLineNet = round2(Math.max(0, line.afterItemDisc - shareOfBillDisc));
     line.effectiveUnitPrice = line.qty > 0 ? round2(effectiveLineNet / line.qty) : line.mrp;
     line.belowMinWarning = line.minPrice > 0 && line.effectiveUnitPrice < line.minPrice;
     line.doubleDiscountWarning = line.discountAmount > 0.005 && billDiscountAmount > 0.005;
+
+    const lineCost = round2(line.costPrice * line.qty);
+    if (line.costPrice > 0) {
+      totalCost = round2(totalCost + lineCost);
+      line.lineProfit = round2(effectiveLineNet - lineCost);
+      totalProfit = round2(totalProfit + line.lineProfit);
+    } else {
+      line.lineProfit = 0;
+    }
 
     if (line.belowMinWarning) belowMinCount += 1;
     if (line.doubleDiscountWarning) doubleDiscountCount += 1;
@@ -279,12 +378,14 @@ function computeCartBreakdown() {
     overrideItemDiscounts: effectiveOverride,
     totalDiscount,
     grandTotal,
+    totalCost,
+    totalProfit,
     belowMinCount,
     doubleDiscountCount
   };
 }
 
-// ---------- THEME & LANGUAGE ----------
+// ---------- THEME, LANGUAGE & CONTEXTUAL HELP (?) ----------
 function initTheme() {
   const saved = safeGetStorage("sarthipos_theme", "light");
   applyTheme(saved);
@@ -314,7 +415,25 @@ function toggleLang() {
   }
 }
 
-// ---------- AUTH & PRESET PICKERS ----------
+function openHelpModal(tabKey) {
+  const cap = tabKey.charAt(0).toUpperCase() + tabKey.slice(1);
+  const title = t(`helpTitle${cap}`);
+  const points = t(`helpBody${cap}`);
+  document.getElementById("help-modal-title").textContent = title;
+  const listEl = document.getElementById("help-modal-list");
+  listEl.innerHTML = (Array.isArray(points) ? points : [])
+    .map(
+      (pt, idx) => `
+      <li>
+        <span class="help-step-dot">${idx + 1}</span>
+        <span>${esc(pt)}</span>
+      </li>`
+    )
+    .join("");
+  document.getElementById("help-modal").classList.remove("hidden");
+}
+
+// ---------- PRESET PICKERS ----------
 function renderPresetGridInto(gridId, selectedId, onPick) {
   const grid = document.getElementById(gridId);
   if (!grid) return;
@@ -349,6 +468,24 @@ function renderGooglePresetPicker() {
   });
 }
 
+function renderSettingsPresetPicker() {
+  const isLocked = state.items.length > 0;
+  const grid = document.getElementById("settings-preset-grid");
+  const note = document.getElementById("settings-store-type-note");
+  const applyBtn = document.getElementById("apply-store-type-btn");
+  if (!grid) return;
+
+  renderPresetGridInto("settings-preset-grid", state.settingsSelectedPreset, (id) => {
+    if (state.items.length > 0) return;
+    state.settingsSelectedPreset = id;
+    renderSettingsPresetPicker();
+  });
+
+  grid.classList.toggle("locked", isLocked);
+  note.classList.toggle("hidden", !isLocked);
+  applyBtn.disabled = isLocked || state.settingsSelectedPreset === state.profile?.shopType;
+}
+
 function switchAuthMode(mode) {
   state.authMode = mode;
   document.getElementById("tab-login-btn").classList.toggle("active", mode === "login");
@@ -365,14 +502,7 @@ function switchAuthMode(mode) {
 
 async function syncStoreDirectoryDoc(uid, fields) {
   try {
-    await setDoc(
-      doc(db, `stores/${uid}`),
-      {
-        ...fields,
-        updatedAt: serverTimestamp()
-      },
-      { merge: true }
-    );
+    await setDoc(doc(db, `stores/${uid}`), { ...fields, updatedAt: serverTimestamp() }, { merge: true });
   } catch (err) {
     console.warn("Store index sync skipped:", err?.message || err);
   }
@@ -387,14 +517,7 @@ async function seedNewStore(uid, shopName, shopType, userObj = null) {
 
   batch.set(
     doc(db, `stores/${uid}`),
-    {
-      shopName: cleanName,
-      shopType: preset.id,
-      ownerEmail,
-      ownerName,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    },
+    { shopName: cleanName, shopType: preset.id, ownerEmail, ownerName, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
     { merge: true }
   );
 
@@ -408,14 +531,8 @@ async function seedNewStore(uid, shopName, shopType, userObj = null) {
     createdAt: serverTimestamp()
   });
 
-  batch.set(doc(db, `stores/${uid}/meta/taxonomy`), {
-    groups: preset.groups
-  });
-
-  batch.set(
-    doc(db, `stores/${uid}/meta/invoiceConfig`),
-    getDefaultInvoiceConfig(cleanName)
-  );
+  batch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: preset.groups });
+  batch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), getDefaultInvoiceConfig(cleanName));
 
   await batch.commit();
 }
@@ -432,13 +549,27 @@ function clearListeners() {
   state.unsubs = [];
 }
 
+function updateTopBarBranding() {
+  const displayName = state.invoiceConfig?.shopName || state.profile?.shopName || "SarthiPOS";
+  const preset = getPreset(state.profile?.shopType);
+  const iconName = state.profile?.customIcon || preset.icon;
+  document.getElementById("top-shop-name").textContent = displayName;
+  document.getElementById("top-shop-icon").textContent = iconName;
+}
+
 function reconcileCartWithStock() {
   for (const [id, entry] of Object.entries(state.cart)) {
+    if (entry.isMisc) continue;
     const it = state.items.find((x) => x.id === id);
-    if (!it || round2(it.stock) <= 0) {
+    if (!it) {
+      if (!entry.snapshotItem) delete state.cart[id];
+      continue;
+    }
+    const avail = getEffectiveAvailableStock(it);
+    if (avail <= 0) {
       delete state.cart[id];
-    } else if (round2(entry.qty) > round2(it.stock)) {
-      entry.qty = round2(it.stock);
+    } else if (round2(entry.qty) > avail) {
+      entry.qty = avail;
       if (entry.isAutoAmount && it.autoDiscountType === "amount") {
         entry.discountVal = round2(round2(it.autoDiscountVal || 0) * entry.qty);
       }
@@ -455,13 +586,13 @@ async function attachStoreListenersAndEnter(user) {
     onSnapshot(profileRef, (snap) => {
       if (!snap.exists()) return;
       state.profile = snap.data();
-      const preset = getPreset(state.profile.shopType);
-      document.getElementById("top-shop-name").textContent = state.profile.shopName || "SarthiPOS";
-      document.getElementById("top-shop-icon").textContent = preset.icon;
+      state.settingsSelectedPreset = state.profile.shopType || "custom";
+      updateTopBarBranding();
+      renderSettingsPresetPicker();
       if (!directorySynced) {
         directorySynced = true;
         syncStoreDirectoryDoc(uid, {
-          shopName: state.profile.shopName || "SarthiPOS Store",
+          shopName: state.invoiceConfig?.shopName || state.profile.shopName || "SarthiPOS Store",
           shopType: state.profile.shopType || "custom",
           ownerEmail: user.email || state.profile.ownerEmail || "",
           ownerName: user.displayName || ""
@@ -493,6 +624,7 @@ async function attachStoreListenersAndEnter(user) {
       } else {
         state.invoiceConfig = defaults;
       }
+      updateTopBarBranding();
       const invFormEl = document.getElementById("invoice-config-form");
       if (!invFormEl || !invFormEl.contains(document.activeElement)) {
         populateInvoiceForm();
@@ -512,12 +644,15 @@ async function attachStoreListenersAndEnter(user) {
       renderHomeInventory();
       renderPosCatalog();
       renderManageItems();
+      renderSettingsPresetPicker();
       renderCart();
     })
   );
 
   document.getElementById("report-date-picker").value = state.reportDate;
-  await loadDailyData(state.reportDate);
+  document.getElementById("report-month-picker").value = state.reportMonth;
+  await loadReportData();
+  loadOnlineModulesCatalog();
 
   document.getElementById("google-setup-modal").classList.add("hidden");
   document.getElementById("auth-screen").classList.add("hidden");
@@ -543,7 +678,6 @@ async function startStoreSession(user) {
         await seedNewStore(uid, pending.shopName, pending.shopType, user);
         await attachStoreListenersAndEnter(user);
       } else if (isAdmin) {
-        // Superadmin signing in directly without a personal store -> open straight into Admin Portal
         document.getElementById("top-shop-name").textContent = t("adminPortalTitle");
         document.getElementById("top-shop-icon").textContent = "admin_panel_settings";
         document.getElementById("google-setup-modal").classList.add("hidden");
@@ -574,49 +708,105 @@ async function startStoreSession(user) {
   }
 }
 
-async function loadDailyData(dateStr) {
+// ---------- DAY / MONTH REPORT LOADER (SINGLE-FIELD INDEX ONLY) ----------
+async function fetchSalesForPeriod(uid, periodMode, dateStr, monthStr) {
+  const salesCol = collection(db, `stores/${uid}/sales`);
+  let q;
+  if (periodMode === "month") {
+    const start = `${monthStr}-01`;
+    const end = `${monthStr}-31`;
+    q = query(salesCol, where("date", ">=", start), where("date", "<=", end));
+  } else {
+    q = query(salesCol, where("date", "==", dateStr));
+  }
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
+async function loadReportData() {
   if (!state.user) return;
-  state.reportDate = dateStr;
-  const uid = state.user.uid;
-
   try {
-    const repSnap = await getDoc(doc(db, `stores/${uid}/dailyReports/${dateStr}`));
-    state.dailyReport = repSnap.exists()
-      ? repSnap.data()
-      : { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0, totalDiscount: 0 };
-
-    const q = query(collection(db, `stores/${uid}/sales`), where("date", "==", dateStr));
-    const salesSnap = await getDocs(q);
-    state.sales = salesSnap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-
+    const sales = await fetchSalesForPeriod(
+      state.user.uid,
+      state.reportMode,
+      state.reportDate,
+      state.reportMonth
+    );
+    state.sales = sales;
+    state.periodSummary = aggregateSalesSummary(sales);
     renderKPIs();
     renderSalesLog();
   } catch (err) {
-    console.error("Daily data load error:", err);
+    console.error("Report load error:", err);
     showToast(t("toastActionError"), true);
   }
 }
 
-// ---------- RENDER: HOME ----------
+function setReportMode(mode) {
+  state.reportMode = mode === "month" ? "month" : "day";
+  document.getElementById("period-day-btn").classList.toggle("active", state.reportMode === "day");
+  document.getElementById("period-month-btn").classList.toggle("active", state.reportMode === "month");
+  document.getElementById("report-date-picker").classList.toggle("hidden", state.reportMode === "month");
+  document.getElementById("report-month-picker").classList.toggle("hidden", state.reportMode === "day");
+  const heading = document.getElementById("home-report-heading");
+  const key = state.reportMode === "month" ? "monthReportTitle" : "dayReportTitle";
+  heading.setAttribute("data-i18n", key);
+  heading.textContent = t(key);
+  loadReportData();
+}
+
+// ---------- RENDER: HOME (SMART 4 KPI CARDS + INVENTORY + BILLS LOG) ----------
+function fmtInr(v) {
+  return `₹${safeMoney(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+}
+
 function renderKPIs() {
-  const r = state.dailyReport || {};
-  const rev = safeMoney(r.revenue);
-  const cash = safeMoney(r.cash);
-  const upi = safeMoney(r.upi);
-  const card = safeMoney(r.card);
-  const orders = Math.max(0, Math.round(Number(r.orders || 0)));
-  const units = Math.max(0, round2(r.unitsSold || 0));
+  const s = state.periodSummary || {};
+  const rev = safeMoney(s.revenue);
+  const orders = Math.max(0, Math.round(Number(s.orders || 0)));
+  const avg = orders > 0 ? round2(rev / orders) : 0;
 
-  document.getElementById("kpi-revenue").textContent = `₹${rev.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-  document.getElementById("kpi-units").textContent = `${units} ${t("unitsWord")}`;
-  document.getElementById("kpi-orders").textContent = orders;
-  document.getElementById("kpi-card-pay").textContent = `${t("cardLabel")}: ₹${card.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-  document.getElementById("kpi-cash-upi").textContent = `₹${cash.toLocaleString("en-IN", { maximumFractionDigits: 2 })} / ₹${upi.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  document.getElementById("kpi-revenue").textContent = fmtInr(rev);
+  document.getElementById("kpi-sales-meta").textContent = `${t("reportColDisc")}: ${fmtInr(s.totalDiscount)}`;
 
-  const lowCount = state.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5)).length;
-  document.getElementById("kpi-low-stock").textContent = lowCount;
+  const profEl = document.getElementById("kpi-profit");
+  if (s.hasCostData) {
+    profEl.classList.remove("hidden");
+    const sign = s.profit < 0 ? "-" : "";
+    profEl.textContent = `${t("estProfitLabel")}: ${sign}₹${Math.abs(round2(s.profit)).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  } else {
+    profEl.classList.add("hidden");
+  }
+
+  document.getElementById("kpi-orders").textContent = `${orders} ${t("billsWord")}`;
+  document.getElementById("kpi-units").textContent = `${round2(s.unitsSold)} ${t("unitsWord")}`;
+  document.getElementById("kpi-avg-bill").textContent = `${t("avgBillLabel")}: ${fmtInr(avg)}`;
+
+  document.getElementById("kpi-pay-cash").textContent = fmtInr(s.cash);
+  document.getElementById("kpi-pay-upi").textContent = fmtInr(s.upi);
+  document.getElementById("kpi-pay-card").textContent = fmtInr(s.card);
+  document.getElementById("kpi-pay-udhaar").textContent = fmtInr(s.udhaar);
+
+  const outCount = state.items.filter((it) => round2(it.stock) <= 0).length;
+  const lowOnlyCount = state.items.filter((it) => {
+    const st = round2(it.stock);
+    return st > 0 && st <= round2(it.minStock ?? 5);
+  }).length;
+  document.getElementById("kpi-low-stock").textContent = outCount + lowOnlyCount;
+  document.getElementById("kpi-stock-breakdown").textContent = `${outCount} ${t("outShort")} • ${lowOnlyCount} ${t("lowShort")}`;
+
+  const stockCostVal = round2(
+    state.items.reduce((acc, it) => acc + safeMoney(it.costPrice) * safeMoney(it.stock), 0)
+  );
+  const valEl = document.getElementById("kpi-stock-value");
+  if (stockCostVal > 0) {
+    valEl.classList.remove("hidden");
+    valEl.textContent = `${t("stockValueLabel")}: ${fmtInr(stockCostVal)}`;
+  } else {
+    valEl.classList.add("hidden");
+  }
 }
 
 function renderChipBar(groupElId, subElId, filterObj, onChange) {
@@ -748,19 +938,25 @@ function renderSalesLog() {
   container.innerHTML = state.sales
     .map((s) => {
       const saved = round2(s.totalDiscount || 0);
+      const isUdhaar = normalizePayMode(s.paymentMode) === "Udhaar";
       return `
       <div class="sale-row">
         <div>
-          <div style="font-weight:800;">${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}${
-            saved > 0 ? ` <span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""
-          }</div>
+          <div style="font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}</span>
+            ${isUdhaar ? `<span class="mini-tag udhaar-tag">${esc(t("udhaarPendingTag"))}</span>` : ""}
+            ${saved > 0 ? `<span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""}
+            ${s.isEdited ? `<span class="mini-tag edited-tag">${esc(t("editedTag"))}</span>` : ""}
+          </div>
           <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">
             ${esc(s.displayTime || s.date)} • ${esc(s.paymentMode)} • ${(s.items || []).length} ${esc(t("itemsWord"))}
             ${s.customerName ? ` • ${esc(s.customerName)}` : ""}
           </div>
         </div>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${isUdhaar ? `<button type="button" class="btn btn-primary btn-sm settle-udhaar-btn" data-id="${s.id}">${esc(t("markPaidBtn"))}</button>` : ""}
           <button type="button" class="btn btn-tonal btn-sm open-sale-inv" data-id="${s.id}">${esc(t("viewBill"))}</button>
+          <button type="button" class="btn btn-outline btn-sm edit-sale-btn" data-id="${s.id}">${esc(t("editBillBtn"))}</button>
           <button type="button" class="btn btn-danger btn-sm void-sale-btn" data-id="${s.id}">${esc(t("voidSale"))}</button>
         </div>
       </div>`;
@@ -770,13 +966,172 @@ function renderSalesLog() {
   container.querySelectorAll(".open-sale-inv").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sale = state.sales.find((x) => x.id === btn.dataset.id);
-      if (sale) openInvoiceModal(sale);
+      if (sale) openInvoiceModal(sale, state.invoiceConfig, false);
     });
+  });
+
+  container.querySelectorAll(".edit-sale-btn").forEach((btn) => {
+    btn.addEventListener("click", () => startEditingSale(btn.dataset.id));
+  });
+
+  container.querySelectorAll(".settle-udhaar-btn").forEach((btn) => {
+    btn.addEventListener("click", () => openSettleModal(btn.dataset.id));
   });
 
   container.querySelectorAll(".void-sale-btn").forEach((btn) => {
     btn.addEventListener("click", () => voidSale(btn.dataset.id, btn));
   });
+}
+
+// ---------- UDHAAR SETTLEMENT ----------
+function openSettleModal(saleId) {
+  const sale = state.sales.find((x) => x.id === saleId);
+  if (!sale) return;
+  state.settleMode = "Cash";
+  document.getElementById("settle-sale-id").value = sale.id;
+  document.getElementById("settle-bill-info").textContent = `${sale.invoiceNo} • ₹${Number(sale.total).toFixed(2)}${sale.customerName ? ` (${sale.customerName})` : ""}`;
+  document.querySelectorAll(".settle-mode-pill").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === "Cash");
+  });
+  document.getElementById("settle-modal").classList.remove("hidden");
+}
+
+async function confirmSettleUdhaar() {
+  const saleId = document.getElementById("settle-sale-id").value;
+  const sale = state.sales.find((x) => x.id === saleId);
+  if (!sale || !state.user) return;
+  const btn = document.getElementById("confirm-settle-btn");
+  btn.disabled = true;
+
+  try {
+    const uid = state.user.uid;
+    const newMode = ["Cash", "UPI", "Card"].includes(state.settleMode) ? state.settleMode : "Cash";
+    const totalVal = safeMoney(sale.total);
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, `stores/${uid}/sales/${saleId}`), {
+      paymentMode: newMode,
+      udhaarSettled: true,
+      settledVia: newMode,
+      settledAt: serverTimestamp()
+    });
+
+    batch.set(
+      doc(db, `stores/${uid}/dailyReports/${sale.date}`),
+      {
+        udhaar: increment(-totalVal),
+        [newMode.toLowerCase()]: increment(totalVal)
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+    document.getElementById("settle-modal").classList.add("hidden");
+    showToast(t("toastUdhaarSettled"));
+    await loadReportData();
+  } catch (err) {
+    console.error("Settle Udhaar failed:", err);
+    showToast(err.message || t("toastActionError"), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------- EDIT PREVIOUS BILL ----------
+function startEditingSale(saleId) {
+  const sale = state.sales.find((x) => x.id === saleId);
+  if (!sale) return;
+
+  state.editingSale = structuredClone(sale);
+  state.cart = {};
+
+  for (const line of sale.items || []) {
+    if (line.isMisc || String(line.id || "").startsWith("misc_")) {
+      const key = line.id || `misc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      state.cart[key] = {
+        qty: round2(line.qty),
+        discountType: line.discountType === "amount" ? "amount" : "percent",
+        discountVal: round2(line.discountVal || 0),
+        isAutoAmount: false,
+        isMisc: true,
+        miscItem: {
+          name: line.name,
+          price: safeMoney(line.mrp ?? line.price),
+          unit: line.unit || "pcs"
+        }
+      };
+    } else {
+      const invExists = state.items.some((it) => it.id === line.id);
+      state.cart[line.id] = {
+        qty: round2(line.qty),
+        discountType: line.discountType === "amount" ? "amount" : "percent",
+        discountVal: round2(line.discountVal || 0),
+        isAutoAmount: false,
+        snapshotItem: invExists
+          ? null
+          : {
+              id: line.id,
+              name: line.name,
+              price: safeMoney(line.mrp ?? line.price),
+              costPrice: safeMoney(line.costPrice || 0),
+              minPrice: safeMoney(line.minPrice || 0),
+              unit: line.unit || "pcs",
+              sizeTag: line.sizeTag || ""
+            }
+      };
+    }
+  }
+
+  state.billDiscount = {
+    type: sale.billDiscountType === "amount" ? "amount" : "percent",
+    val: round2(sale.billDiscountVal || 0),
+    overrideItemDiscounts:
+      sale.billDiscountAmount > 0 ? Boolean(sale.overrideItemDiscounts) : true
+  };
+  state.paymentMode = normalizePayMode(sale.paymentMode);
+
+  document.getElementById("pos-cust-name").value = sale.customerName || "";
+  document.getElementById("pos-cust-phone").value = sale.customerPhone || "";
+  syncPosPaymentPills();
+  updateEditingBannerUI();
+  switchView("pos");
+  renderPosCatalog();
+  renderCart();
+}
+
+function cancelEditingSale() {
+  state.editingSale = null;
+  state.cart = {};
+  state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
+  state.paymentMode = "Cash";
+  document.getElementById("pos-cust-name").value = "";
+  document.getElementById("pos-cust-phone").value = "";
+  syncPosPaymentPills();
+  updateEditingBannerUI();
+  renderPosCatalog();
+  renderCart();
+}
+
+function updateEditingBannerUI() {
+  const banner = document.getElementById("pos-edit-banner");
+  const label = document.getElementById("complete-sale-label");
+  if (state.editingSale) {
+    banner.classList.remove("hidden");
+    document.getElementById("pos-edit-banner-text").textContent = `${t("editingBillBanner")}: ${state.editingSale.invoiceNo} (${state.editingSale.date})`;
+    label.setAttribute("data-i18n", "updateBillBtn");
+    label.textContent = t("updateBillBtn");
+  } else {
+    banner.classList.add("hidden");
+    label.setAttribute("data-i18n", "completeSaleBtn");
+    label.textContent = t("completeSaleBtn");
+  }
+}
+
+function syncPosPaymentPills() {
+  document.querySelectorAll(".pay-pill[data-pay]").forEach((x) => {
+    x.classList.toggle("active", x.dataset.pay === state.paymentMode);
+  });
+  document.getElementById("pos-udhaar-note").classList.toggle("hidden", state.paymentMode !== "Udhaar");
 }
 
 // ---------- RENDER: POS & SMART CART ----------
@@ -795,7 +1150,8 @@ function renderPosCatalog() {
   grid.innerHTML = list
     .map((it) => {
       const inCartQty = state.cart[it.id]?.qty || 0;
-      const oos = Number(it.stock) <= 0;
+      const avail = getEffectiveAvailableStock(it);
+      const oos = avail <= 0;
       const discTag = formatAutoDiscTag(it);
       return `
       <div class="item-card pos-tile ${inCartQty ? "in-cart" : ""} ${oos ? "oos" : ""}" data-id="${it.id}">
@@ -821,12 +1177,30 @@ function renderPosCatalog() {
   });
 }
 
-function addToCart(itemId, delta) {
-  const item = state.items.find((x) => x.id === itemId);
-  if (!item) return;
-  const existing = state.cart[itemId];
+function addToCart(cartKey, delta) {
+  const existing = state.cart[cartKey];
+  if (existing?.isMisc) {
+    const next = round2(existing.qty + delta);
+    if (next <= 0) delete state.cart[cartKey];
+    else existing.qty = next;
+    renderCart();
+    return;
+  }
+
+  const item = state.items.find((x) => x.id === cartKey);
+  if (!item) {
+    // Legacy deleted item while editing old bill: only allow decrementing or keeping <= original qty
+    if (existing) {
+      const next = round2(existing.qty + delta);
+      if (next <= 0) delete state.cart[cartKey];
+      else existing.qty = next;
+      renderCart();
+    }
+    return;
+  }
+
   const current = existing ? round2(existing.qty) : 0;
-  const avail = round2(item.stock);
+  const avail = getEffectiveAvailableStock(item);
 
   if (delta > 0 && avail <= 0) {
     showToast(t("outOfStockAlert"), true);
@@ -841,11 +1215,11 @@ function addToCart(itemId, delta) {
     return;
   }
 
-  state.lastTappedItemId = itemId;
+  state.lastTappedItemId = cartKey;
   if (next <= 0) {
-    delete state.cart[itemId];
+    delete state.cart[cartKey];
   } else if (!existing) {
-    state.cart[itemId] = createInitialCartEntry(item, next);
+    state.cart[cartKey] = createInitialCartEntry(item, next);
   } else {
     existing.qty = next;
     if (existing.isAutoAmount && item.autoDiscountType === "amount") {
@@ -858,23 +1232,39 @@ function addToCart(itemId, delta) {
   state.lastTappedItemId = null;
 }
 
-function setCartQty(itemId, rawVal) {
-  const item = state.items.find((x) => x.id === itemId);
-  if (!item) return;
+function setCartQty(cartKey, rawVal) {
+  const existing = state.cart[cartKey];
   const parsed = round2(rawVal);
-  const avail = round2(item.stock);
 
+  if (existing?.isMisc) {
+    if (isNaN(parsed) || parsed <= 0) delete state.cart[cartKey];
+    else existing.qty = parsed;
+    renderCart();
+    return;
+  }
+
+  const item = state.items.find((x) => x.id === cartKey);
+  if (!item) {
+    if (existing) {
+      if (isNaN(parsed) || parsed <= 0) delete state.cart[cartKey];
+      else existing.qty = parsed;
+      renderCart();
+    }
+    return;
+  }
+
+  const avail = getEffectiveAvailableStock(item);
   if (isNaN(parsed) || parsed <= 0) {
-    delete state.cart[itemId];
+    delete state.cart[cartKey];
   } else {
     const clamped = parsed > avail ? avail : parsed;
     if (parsed > avail) showToast(t("qtyExceedsStock"), true);
-    if (!state.cart[itemId]) {
-      state.cart[itemId] = createInitialCartEntry(item, clamped);
+    if (!state.cart[cartKey]) {
+      state.cart[cartKey] = createInitialCartEntry(item, clamped);
     } else {
-      state.cart[itemId].qty = clamped;
-      if (state.cart[itemId].isAutoAmount && item.autoDiscountType === "amount") {
-        state.cart[itemId].discountVal = round2(round2(item.autoDiscountVal || 0) * clamped);
+      state.cart[cartKey].qty = clamped;
+      if (state.cart[cartKey].isAutoAmount && item.autoDiscountType === "amount") {
+        state.cart[cartKey].discountVal = round2(round2(item.autoDiscountVal || 0) * clamped);
       }
     }
   }
@@ -883,8 +1273,8 @@ function setCartQty(itemId, rawVal) {
   renderCart();
 }
 
-function setItemDiscount(itemId, type, val) {
-  const entry = state.cart[itemId];
+function setItemDiscount(cartKey, type, val) {
+  const entry = state.cart[cartKey];
   if (!entry) return;
   const cleanType = type === "amount" ? "amount" : "percent";
   let cleanVal = Math.max(0, round2(val));
@@ -943,6 +1333,8 @@ function renderCart() {
     listEl.innerHTML = calc.lines
       .map((line) => {
         const {
+          cartKey,
+          isMisc,
           item,
           entry,
           qty,
@@ -961,9 +1353,9 @@ function renderCart() {
         const itemPresetBtns = presets
           .map(
             (pct) =>
-              `<button type="button" class="preset-pct-btn item-disc-preset ${activePct === pct ? "active" : ""}" data-id="${
-                item.id
-              }" data-pct="${pct}">${pct === 0 ? "0" : `${pct}%`}</button>`
+              `<button type="button" class="preset-pct-btn item-disc-preset ${activePct === pct ? "active" : ""}" data-id="${esc(
+                cartKey
+              )}" data-pct="${pct}">${pct === 0 ? "0" : `${pct}%`}</button>`
           )
           .join("");
 
@@ -971,7 +1363,10 @@ function renderCart() {
         <div class="cart-line">
           <div class="cart-line-top">
             <div style="min-width:0;flex:1;">
-              <div style="font-weight:700;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.name)}</div>
+              <div style="font-weight:700;font-size:0.9rem;display:flex;align-items:center;gap:5px;">
+                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.name)}</span>
+                ${isMisc ? `<span class="mini-tag misc-tag">${esc(t("miscBadge"))}</span>` : ""}
+              </div>
               <div style="font-size:0.78rem;color:var(--md-on-surface-variant);">
                 ₹${mrp.toFixed(2)} × ${qty} =
                 ${
@@ -982,9 +1377,9 @@ function renderCart() {
               </div>
             </div>
             <div class="stepper">
-              <button type="button" class="step-btn cart-dec" data-id="${item.id}">−</button>
-              <input type="number" class="cart-qty-input" data-id="${item.id}" value="${qty}" min="0" step="any" aria-label="Quantity" />
-              <button type="button" class="step-btn cart-inc" data-id="${item.id}">+</button>
+              <button type="button" class="step-btn cart-dec" data-id="${esc(cartKey)}">−</button>
+              <input type="number" class="cart-qty-input" data-id="${esc(cartKey)}" value="${qty}" min="0" step="any" aria-label="Quantity" />
+              <button type="button" class="step-btn cart-inc" data-id="${esc(cartKey)}">+</button>
             </div>
           </div>
 
@@ -992,10 +1387,10 @@ function renderCart() {
             <div class="cart-disc-controls">
               <span style="font-size:0.72rem;font-weight:700;color:var(--md-on-surface-variant);">${esc(t("itemDiscLabel"))}:</span>
               <div class="disc-mode-group">
-                <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "percent" ? "active" : ""}" data-id="${item.id}" data-mode="percent">%</button>
-                <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "amount" ? "active" : ""}" data-id="${item.id}" data-mode="amount">₹</button>
+                <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "percent" ? "active" : ""}" data-id="${esc(cartKey)}" data-mode="percent">%</button>
+                <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "amount" ? "active" : ""}" data-id="${esc(cartKey)}" data-mode="amount">₹</button>
               </div>
-              <input type="number" class="mini-disc-input item-disc-input" data-id="${item.id}" value="${round2(entry.discountVal)}" min="0" step="any" aria-label="Item Discount" />
+              <input type="number" class="mini-disc-input item-disc-input" data-id="${esc(cartKey)}" value="${round2(entry.discountVal)}" min="0" step="any" aria-label="Item Discount" />
               ${itemPresetBtns}
             </div>
           </div>
@@ -1051,7 +1446,6 @@ function renderCart() {
     );
   }
 
-  // Summary totals
   const hasAnyDisc = calc.totalDiscount > 0.005;
   document.getElementById("cart-mrp-row").classList.toggle("hidden", !hasAnyDisc);
   document.getElementById("cart-disc-row").classList.toggle("hidden", !hasAnyDisc);
@@ -1060,7 +1454,6 @@ function renderCart() {
   document.getElementById("pos-grand-total").textContent = `₹${calc.grandTotal.toFixed(2)}`;
   document.getElementById("complete-sale-btn").disabled = calc.lines.length === 0;
 
-  // Double-discount banner
   const dblBanner = document.getElementById("pos-double-disc-banner");
   if (calc.doubleDiscountCount > 0) {
     dblBanner.classList.remove("hidden");
@@ -1069,7 +1462,6 @@ function renderCart() {
     dblBanner.classList.add("hidden");
   }
 
-  // Below-min-price banner
   const minBanner = document.getElementById("pos-below-min-banner");
   if (calc.belowMinCount > 0) {
     minBanner.classList.remove("hidden");
@@ -1078,7 +1470,6 @@ function renderCart() {
     minBanner.classList.add("hidden");
   }
 
-  // Mobile floating cart pill
   const totalQty = round2(calc.lines.reduce((acc, x) => acc + x.qty, 0));
   const fab = document.getElementById("mobile-cart-fab");
   if (calc.lines.length > 0) {
@@ -1107,20 +1498,19 @@ async function completeSale() {
 
   try {
     const uid = state.user.uid;
-    const today = getLocalDateISO();
-    const now = new Date();
-    const prefix = state.invoiceConfig.prefix || "INV-";
-    const nextNo = Math.max(1, Math.floor(Number(state.invoiceConfig.nextInvoiceNo || 1001)));
-    const invoiceNo = `${prefix}${nextNo}`;
+    const mode = normalizePayMode(state.paymentMode);
+    const modeKey = mode.toLowerCase();
 
     const saleItems = calc.lines.map((line) => ({
-      id: line.item.id,
+      id: line.cartKey,
+      isMisc: line.isMisc,
       name: line.item.name,
       unit: line.item.unit || "pcs",
       sizeTag: line.item.sizeTag || "",
       qty: line.qty,
       mrp: line.mrp,
       price: line.mrp,
+      costPrice: line.costPrice,
       minPrice: line.minPrice,
       lineMrp: line.lineMrp,
       discountType: line.discountType,
@@ -1128,82 +1518,175 @@ async function completeSale() {
       discountAmount: line.discountAmount,
       lineTotal: line.afterItemDisc,
       netUnitPrice: line.effectiveUnitPrice,
+      lineProfit: line.lineProfit,
       belowMinWarning: line.belowMinWarning,
       doubleDiscountWarning: line.doubleDiscountWarning
     }));
 
     const unitsCount = round2(saleItems.reduce((acc, x) => acc + x.qty, 0));
-    const mode = ["Cash", "UPI", "Card"].includes(state.paymentMode) ? state.paymentMode : "Cash";
-    const modeKey = mode.toLowerCase();
-
-    const salePayload = {
-      invoiceNo,
-      date: today,
-      displayTime: now.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
-      createdAtMs: now.getTime(),
-      timestamp: serverTimestamp(),
-      customerName: document.getElementById("pos-cust-name").value.trim(),
-      customerPhone: document.getElementById("pos-cust-phone").value.trim(),
-      items: saleItems,
-      subtotal: calc.markedSubtotal,
-      itemDiscountTotal: calc.itemDiscountTotal,
-      billDiscountType: calc.billDiscountType,
-      billDiscountVal: calc.billDiscountVal,
-      billDiscountAmount: calc.billDiscountAmount,
-      overrideItemDiscounts: calc.overrideItemDiscounts,
-      totalDiscount: calc.totalDiscount,
-      total: calc.grandTotal,
-      paymentMode: mode
-    };
+    const custName = document.getElementById("pos-cust-name").value.trim();
+    const custPhone = document.getElementById("pos-cust-phone").value.trim();
 
     const batch = writeBatch(db);
-    const saleRef = doc(collection(db, `stores/${uid}/sales`));
-    batch.set(saleRef, salePayload);
+    let finalSaleObj = null;
 
-    for (const line of saleItems) {
-      batch.update(doc(db, `stores/${uid}/items/${line.id}`), {
-        stock: increment(-line.qty),
-        updatedAt: serverTimestamp()
-      });
+    if (state.editingSale) {
+      // --- UPDATE EXISTING BILL (ATOMIC STOCK & REPORT DELTA) ---
+      const oldSale = state.editingSale;
+      const oldMode = normalizePayMode(oldSale.paymentMode);
+      const oldModeKey = oldMode.toLowerCase();
+      const oldTotal = safeMoney(oldSale.total);
+      const oldDisc = safeMoney(oldSale.totalDiscount);
+      const oldUnits = round2((oldSale.items || []).reduce((acc, x) => acc + round2(x.qty), 0));
+      const oldProfit = round2(oldSale.totalProfit || 0);
+
+      const updatedPayload = {
+        invoiceNo: oldSale.invoiceNo,
+        date: oldSale.date,
+        displayTime: oldSale.displayTime || oldSale.date,
+        createdAtMs: oldSale.createdAtMs || Date.now(),
+        customerName: custName,
+        customerPhone: custPhone,
+        items: saleItems,
+        subtotal: calc.markedSubtotal,
+        itemDiscountTotal: calc.itemDiscountTotal,
+        billDiscountType: calc.billDiscountType,
+        billDiscountVal: calc.billDiscountVal,
+        billDiscountAmount: calc.billDiscountAmount,
+        overrideItemDiscounts: calc.overrideItemDiscounts,
+        totalDiscount: calc.totalDiscount,
+        total: calc.grandTotal,
+        totalCost: calc.totalCost,
+        totalProfit: calc.totalProfit,
+        paymentMode: mode,
+        isEdited: true,
+        editedAt: serverTimestamp()
+      };
+
+      batch.set(doc(db, `stores/${uid}/sales/${oldSale.id}`), updatedPayload, { merge: true });
+
+      // Compute exact inventory stock deltas (oldQty - newQty)
+      const oldQtyMap = {};
+      for (const l of oldSale.items || []) {
+        if (l.isMisc || String(l.id || "").startsWith("misc_")) continue;
+        oldQtyMap[l.id] = round2((oldQtyMap[l.id] || 0) + round2(l.qty));
+      }
+      const newQtyMap = {};
+      for (const l of saleItems) {
+        if (l.isMisc) continue;
+        newQtyMap[l.id] = round2((newQtyMap[l.id] || 0) + round2(l.qty));
+      }
+      const allIds = new Set([...Object.keys(oldQtyMap), ...Object.keys(newQtyMap)]);
+      for (const id of allIds) {
+        const delta = round2((oldQtyMap[id] || 0) - (newQtyMap[id] || 0));
+        if (delta !== 0 && state.items.some((it) => it.id === id)) {
+          batch.update(doc(db, `stores/${uid}/items/${id}`), {
+            stock: increment(delta),
+            updatedAt: serverTimestamp()
+          });
+        }
+      }
+
+      // Compute exact dailyReport deltas on original sale's date
+      const reportUpdate = {
+        revenue: increment(round2(calc.grandTotal - oldTotal)),
+        unitsSold: increment(round2(unitsCount - oldUnits)),
+        totalDiscount: increment(round2(calc.totalDiscount - oldDisc)),
+        profit: increment(round2(calc.totalProfit - oldProfit))
+      };
+      if (oldModeKey === modeKey) {
+        reportUpdate[modeKey] = increment(round2(calc.grandTotal - oldTotal));
+      } else {
+        reportUpdate[oldModeKey] = increment(-oldTotal);
+        reportUpdate[modeKey] = increment(calc.grandTotal);
+      }
+      batch.set(doc(db, `stores/${uid}/dailyReports/${oldSale.date}`), reportUpdate, { merge: true });
+
+      await batch.commit();
+      finalSaleObj = { id: oldSale.id, ...updatedPayload };
+      state.editingSale = null;
+      updateEditingBannerUI();
+      showToast(t("toastBillUpdated"));
+    } else {
+      // --- NEW BILL ---
+      const today = getLocalDateISO();
+      const now = new Date();
+      const prefix = state.invoiceConfig.prefix || "INV-";
+      const nextNo = Math.max(1, Math.floor(Number(state.invoiceConfig.nextInvoiceNo || 1001)));
+      const invoiceNo = `${prefix}${nextNo}`;
+
+      const salePayload = {
+        invoiceNo,
+        date: today,
+        displayTime: now.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
+        createdAtMs: now.getTime(),
+        timestamp: serverTimestamp(),
+        customerName: custName,
+        customerPhone: custPhone,
+        items: saleItems,
+        subtotal: calc.markedSubtotal,
+        itemDiscountTotal: calc.itemDiscountTotal,
+        billDiscountType: calc.billDiscountType,
+        billDiscountVal: calc.billDiscountVal,
+        billDiscountAmount: calc.billDiscountAmount,
+        overrideItemDiscounts: calc.overrideItemDiscounts,
+        totalDiscount: calc.totalDiscount,
+        total: calc.grandTotal,
+        totalCost: calc.totalCost,
+        totalProfit: calc.totalProfit,
+        paymentMode: mode
+      };
+
+      const saleRef = doc(collection(db, `stores/${uid}/sales`));
+      batch.set(saleRef, salePayload);
+
+      for (const line of saleItems) {
+        if (line.isMisc) continue;
+        batch.update(doc(db, `stores/${uid}/items/${line.id}`), {
+          stock: increment(-line.qty),
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      batch.set(
+        doc(db, `stores/${uid}/dailyReports/${today}`),
+        {
+          revenue: increment(calc.grandTotal),
+          orders: increment(1),
+          [modeKey]: increment(calc.grandTotal),
+          unitsSold: increment(unitsCount),
+          totalDiscount: increment(calc.totalDiscount),
+          profit: increment(calc.totalProfit)
+        },
+        { merge: true }
+      );
+
+      batch.set(
+        doc(db, `stores/${uid}/meta/invoiceConfig`),
+        { nextInvoiceNo: increment(1) },
+        { merge: true }
+      );
+
+      await batch.commit();
+      finalSaleObj = { id: saleRef.id, ...salePayload };
+      showToast(t("toastSaleDone"));
     }
 
-    batch.set(
-      doc(db, `stores/${uid}/dailyReports/${today}`),
-      {
-        revenue: increment(calc.grandTotal),
-        orders: increment(1),
-        [modeKey]: increment(calc.grandTotal),
-        unitsSold: increment(unitsCount),
-        totalDiscount: increment(calc.totalDiscount)
-      },
-      { merge: true }
-    );
-
-    batch.set(
-      doc(db, `stores/${uid}/meta/invoiceConfig`),
-      { nextInvoiceNo: increment(1) },
-      { merge: true }
-    );
-
-    await batch.commit();
-
-    // Reset cart & bill discount back to default single-discount mode
+    // Reset cart & inputs
     state.cart = {};
     state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
+    state.paymentMode = "Cash";
     document.getElementById("pos-cust-name").value = "";
     document.getElementById("pos-cust-phone").value = "";
+    syncPosPaymentPills();
     closeMobileCart();
     renderCart();
     renderPosCatalog();
-    showToast(t("toastSaleDone"));
 
-    if (state.reportDate === today) {
-      await loadDailyData(today);
-    }
-
-    openInvoiceModal({ id: saleRef.id, ...salePayload });
+    await loadReportData();
+    openInvoiceModal(finalSaleObj, state.invoiceConfig, false);
   } catch (err) {
-    console.error("Checkout failed:", err);
+    console.error("Checkout/Update failed:", err);
     showToast(err.message || t("toastActionError"), true);
     btn.disabled = Object.keys(state.cart).length === 0;
   }
@@ -1225,18 +1708,18 @@ async function voidSale(saleId, btnEl) {
     for (const line of sale.items || []) {
       const q = round2(line.qty || 0);
       unitsCount = round2(unitsCount + q);
-      const exists = state.items.some((it) => it.id === line.id);
-      if (exists && q > 0) {
+      if (line.isMisc || String(line.id || "").startsWith("misc_")) continue;
+      if (state.items.some((it) => it.id === line.id) && q > 0) {
         batch.update(doc(db, `stores/${uid}/items/${line.id}`), {
           stock: increment(q)
         });
       }
     }
 
-    const rawMode = String(sale.paymentMode || "Cash").toLowerCase();
-    const modeKey = ["cash", "upi", "card"].includes(rawMode) ? rawMode : "cash";
-    const totalVal = round2(sale.total || 0);
-    const discVal = round2(sale.totalDiscount || 0);
+    const modeKey = normalizePayMode(sale.paymentMode).toLowerCase();
+    const totalVal = safeMoney(sale.total);
+    const discVal = safeMoney(sale.totalDiscount);
+    const profVal = round2(sale.totalProfit || 0);
 
     batch.set(
       doc(db, `stores/${uid}/dailyReports/${sale.date}`),
@@ -1245,14 +1728,15 @@ async function voidSale(saleId, btnEl) {
         orders: increment(-1),
         [modeKey]: increment(-totalVal),
         unitsSold: increment(-unitsCount),
-        totalDiscount: increment(-discVal)
+        totalDiscount: increment(-discVal),
+        profit: increment(-profVal)
       },
       { merge: true }
     );
 
     await batch.commit();
     showToast(t("toastSaleVoided"));
-    await loadDailyData(state.reportDate);
+    await loadReportData();
   } catch (err) {
     console.error("Void sale failed:", err);
     showToast(err.message || t("toastActionError"), true);
@@ -1279,6 +1763,7 @@ function renderManageItems() {
     .map((it) => {
       const discTag = formatAutoDiscTag(it);
       const minPrice = round2(it.minPrice || 0);
+      const costPrice = round2(it.costPrice || 0);
       return `
       <div class="item-card">
         <div>
@@ -1287,6 +1772,7 @@ function renderManageItems() {
             ${it.group ? `<span class="mini-tag">${esc(it.group)}</span>` : ""}
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
             ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${costPrice > 0 ? `<span class="mini-tag">${esc(t("costPriceBadge"))} ₹${costPrice}</span>` : ""}
             ${minPrice > 0 ? `<span class="mini-tag min-tag">${esc(t("minPriceBadge"))} ₹${minPrice}</span>` : ""}
             ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
           </div>
@@ -1395,9 +1881,216 @@ async function saveTaxonomy(groupsObj) {
   await setDoc(doc(db, `stores/${state.user.uid}/meta/taxonomy`), { groups: groupsObj });
 }
 
+// ---------- SHOP-TYPE MODULES (.JSON IMPORT / EXPORT / ONLINE CATALOG) ----------
+function validateShopModule(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  if (!obj.groups || typeof obj.groups !== "object" || !Object.keys(obj.groups).length) return null;
+
+  const cleanGroups = {};
+  for (const [g, subs] of Object.entries(obj.groups)) {
+    const gName = String(g || "").trim();
+    if (!gName) continue;
+    cleanGroups[gName] = Array.isArray(subs)
+      ? Array.from(new Set(subs.map((x) => String(x || "").trim()).filter(Boolean)))
+      : [];
+  }
+  if (!Object.keys(cleanGroups).length) return null;
+
+  const cleanItems = Array.isArray(obj.items)
+    ? obj.items
+        .filter((it) => it && String(it.name || "").trim())
+        .map((it) => ({
+          name: String(it.name).trim(),
+          group: String(it.group || Object.keys(cleanGroups)[0]).trim(),
+          subgroup: String(it.subgroup || "").trim(),
+          price: safeMoney(it.price),
+          costPrice: safeMoney(it.costPrice || 0),
+          minPrice: safeMoney(it.minPrice || 0),
+          autoDiscountType: ["percent", "amount"].includes(it.autoDiscountType) ? it.autoDiscountType : "none",
+          autoDiscountVal: safeMoney(it.autoDiscountVal || 0),
+          unit: String(it.unit || "pcs").trim(),
+          sizeTag: String(it.sizeTag || "").trim(),
+          stock: 0,
+          minStock: safeMoney(it.minStock ?? 5)
+        }))
+    : [];
+
+  return {
+    format: "sarthipos-module-v1",
+    id: String(obj.id || "custom-module"),
+    icon: String(obj.icon || "category"),
+    name: typeof obj.name === "object" ? obj.name : { en: String(obj.name || "Shop Module"), hi: String(obj.name || "शॉप मॉड्यूल") },
+    units: Array.isArray(obj.units) && obj.units.length ? obj.units.map((u) => String(u).trim()).filter(Boolean) : ["pcs", "pkt", "box"],
+    hasSizeTag: Boolean(obj.hasSizeTag),
+    sizeOptions: Array.isArray(obj.sizeOptions) ? obj.sizeOptions : [],
+    groups: cleanGroups,
+    items: cleanItems
+  };
+}
+
+function stageModuleForPreview(rawObj) {
+  const mod = validateShopModule(rawObj);
+  if (!mod) {
+    showToast(t("toastModuleInvalid"), true);
+    return;
+  }
+  state.stagedModule = mod;
+  const lang = getLang();
+  const groupCount = Object.keys(mod.groups).length;
+  const subCount = Object.values(mod.groups).reduce((a, b) => a + b.length, 0);
+  document.getElementById("module-preview-name").textContent = `${t("modulePreviewTitle")}: ${mod.name[lang] || mod.name.en}`;
+  document.getElementById("module-preview-stats").textContent = `${groupCount} Groups • ${subCount} Subgroups • ${mod.items.length} ${t("itemsWord")}`;
+  document.getElementById("module-import-replace-btn").classList.toggle("hidden", state.items.length > 0);
+  document.getElementById("module-preview-box").classList.remove("hidden");
+}
+
+async function applyStagedModule(mode) {
+  const mod = state.stagedModule;
+  if (!mod || !state.user) return;
+  const uid = state.user.uid;
+  const mergeBtn = document.getElementById("module-import-merge-btn");
+  const replaceBtn = document.getElementById("module-import-replace-btn");
+  mergeBtn.disabled = true;
+  replaceBtn.disabled = true;
+
+  try {
+    // 1. Merge or replace groups
+    const nextGroups = mode === "replace" && state.items.length === 0 ? {} : structuredClone(state.taxonomy.groups || {});
+    for (const [g, subs] of Object.entries(mod.groups)) {
+      nextGroups[g] = Array.from(new Set([...(nextGroups[g] || []), ...subs]));
+    }
+
+    const mergedUnits = Array.from(new Set([...(state.profile?.units || []), ...mod.units]));
+    const batch = writeBatch(db);
+    batch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: nextGroups });
+    batch.set(
+      doc(db, `stores/${uid}/meta/profile`),
+      {
+        units: mergedUnits,
+        hasSizeTag: Boolean(state.profile?.hasSizeTag || mod.hasSizeTag),
+        sizeOptions: mod.sizeOptions.length ? mod.sizeOptions : (state.profile?.sizeOptions || []),
+        customIcon: mode === "replace" ? mod.icon : (state.profile?.customIcon || "")
+      },
+      { merge: true }
+    );
+
+    // 2. Add non-duplicate starter items (chunked if > 400)
+    const existingNames = new Set(state.items.map((i) => `${i.name}`.trim().toLowerCase()));
+    const newItems = mod.items.filter((it) => !existingNames.has(it.name.toLowerCase()));
+    const itemsCol = collection(db, `stores/${uid}/items`);
+
+    for (const it of newItems.slice(0, 420)) {
+      batch.set(doc(itemsCol), { ...it, updatedAt: serverTimestamp() });
+    }
+
+    await batch.commit();
+    state.stagedModule = null;
+    document.getElementById("module-preview-box").classList.add("hidden");
+    showToast(t("toastModuleImported"));
+  } catch (err) {
+    console.error("Module import error:", err);
+    showToast(err.message || t("toastActionError"), true);
+  } finally {
+    mergeBtn.disabled = false;
+    replaceBtn.disabled = false;
+  }
+}
+
+function exportCurrentStoreAsModule() {
+  const shopName = getActiveShopName();
+  const preset = getPreset(state.profile?.shopType);
+  const mod = {
+    format: "sarthipos-module-v1",
+    id: shopName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "custom-shop",
+    icon: state.profile?.customIcon || preset.icon || "storefront",
+    name: { en: shopName, hi: shopName },
+    desc: { en: `Exported from ${shopName}`, hi: `${shopName} से एक्सपोर्ट किया गया मॉड्यूल` },
+    units: state.profile?.units || preset.units,
+    hasSizeTag: Boolean(state.profile?.hasSizeTag),
+    sizeOptions: state.profile?.sizeOptions || [],
+    groups: state.taxonomy?.groups || { General: ["Regular Items"] },
+    items: state.items.map((it) => ({
+      name: it.name,
+      group: it.group,
+      subgroup: it.subgroup || "",
+      price: safeMoney(it.price),
+      costPrice: safeMoney(it.costPrice || 0),
+      minPrice: safeMoney(it.minPrice || 0),
+      autoDiscountType: it.autoDiscountType || "none",
+      autoDiscountVal: safeMoney(it.autoDiscountVal || 0),
+      unit: it.unit || "pcs",
+      sizeTag: it.sizeTag || "",
+      stock: 0,
+      minStock: safeMoney(it.minStock ?? 5)
+    }))
+  };
+
+  const blob = new Blob([JSON.stringify(mod, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = buildStampedFilename(shopName, "ShopModule", "json");
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  showToast(t("toastModuleExported"));
+}
+
+async function loadOnlineModulesCatalog() {
+  const wrap = document.getElementById("online-modules-wrap");
+  const listEl = document.getElementById("online-modules-list");
+  if (!wrap || !listEl) return;
+
+  try {
+    const res = await fetch("./modules/index.json", { cache: "no-cache" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const mods = Array.isArray(data?.modules) ? data.modules : [];
+    if (!mods.length) return;
+
+    const lang = getLang();
+    wrap.classList.remove("hidden");
+    listEl.innerHTML = mods
+      .map(
+        (m) => `
+        <div class="online-module-row">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <span class="material-symbols-rounded" style="color:var(--md-primary);">${esc(m.icon || "category")}</span>
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:0.86rem;">${esc(m.name?.[lang] || m.name?.en || m.id)}</div>
+              <div style="font-size:0.74rem;color:var(--md-on-surface-variant);">${esc(m.desc?.[lang] || m.desc?.en || "")}</div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-tonal btn-sm fetch-online-mod-btn" data-file="${esc(m.file)}">${esc(t("installModuleBtn"))}</button>
+        </div>`
+      )
+      .join("");
+
+    listEl.querySelectorAll(".fetch-online-mod-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const r = await fetch(`./modules/${btn.dataset.file}`, { cache: "no-cache" });
+          if (!r.ok) throw new Error("Module fetch failed");
+          const jsonObj = await r.json();
+          stageModuleForPreview(jsonObj);
+        } catch {
+          showToast(t("toastModuleInvalid"), true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch {
+    // /modules/ folder optional; stay silently hidden if absent
+  }
+}
+
 // ---------- MODALS: ITEM & RESTOCK ----------
 function updateItemModalPricingHint() {
   const mrp = safeMoney(document.getElementById("item-price").value);
+  const costP = safeMoney(document.getElementById("item-cost-price").value);
   const minP = safeMoney(document.getElementById("item-min-price").value);
   const dType = document.getElementById("item-auto-disc-type").value;
   const dValWrap = document.getElementById("item-auto-disc-val-wrap");
@@ -1414,16 +2107,22 @@ function updateItemModalPricingHint() {
   if (dType === "percent" && dVal > 0) net = round2(mrp - (mrp * dVal) / 100);
   else if (dType === "amount" && dVal > 0) net = round2(Math.max(0, mrp - dVal));
 
-  const showHint = mrp > 0 && ((dType !== "none" && dVal > 0) || (minP > 0 && minP > mrp));
+  const belowMin = minP > 0 && net < minP;
+  const belowCost = costP > 0 && (net < costP || (minP > 0 && minP < costP));
+  const showHint = mrp > 0 && ((dType !== "none" && dVal > 0) || belowMin || belowCost);
+
   if (!showHint) {
     hintBox.classList.add("hidden");
     return;
   }
 
-  const belowMin = minP > 0 && net < minP;
-  hintBox.className = `inline-hint-box ${belowMin ? "warn" : ""}`;
+  const warnParts = [];
+  if (belowMin) warnParts.push(`⚠️ ${esc(t("minPriceWarnInline"))} (Min ₹${minP.toFixed(2)})`);
+  if (belowCost) warnParts.push(`⚠️ ${esc(t("costPriceWarnInline"))} (Cost ₹${costP.toFixed(2)})`);
+
+  hintBox.className = `inline-hint-box ${warnParts.length ? "warn" : ""}`;
   hintBox.innerHTML = `<span>${esc(t("autoNetPreview"))}: <strong>₹${net.toFixed(2)}</strong></span>${
-    belowMin ? `<span>⚠️ ${esc(t("minPriceWarnInline"))} (Min ₹${minP.toFixed(2)})</span>` : ""
+    warnParts.length ? `<span>${warnParts.join(" • ")}</span>` : ""
   }`;
 }
 
@@ -1478,6 +2177,7 @@ function openItemModal(itemId = null) {
   document.getElementById("item-edit-id").value = existing ? existing.id : "";
   document.getElementById("item-name").value = existing ? existing.name : "";
   document.getElementById("item-price").value = existing ? existing.price : "";
+  document.getElementById("item-cost-price").value = existing && existing.costPrice ? existing.costPrice : "";
   document.getElementById("item-min-price").value = existing && existing.minPrice ? existing.minPrice : "";
   document.getElementById("item-auto-disc-type").value = existing?.autoDiscountType || "none";
   document.getElementById("item-auto-disc-val").value = existing?.autoDiscountVal ?? 0;
@@ -1501,11 +2201,11 @@ function openRestockModal(itemId) {
   document.getElementById("restock-modal").classList.remove("hidden");
 }
 
-// ---------- CUSTOMIZE INVOICE & PREVIEW ----------
+// ---------- SETTINGS: INVOICE FORM & LIVE PREVIEW ----------
 function populateInvoiceForm() {
   const c = state.invoiceConfig;
   const tg = c.toggles || {};
-  document.getElementById("inv-shop-name").value = c.shopName || "";
+  document.getElementById("inv-shop-name").value = c.shopName || state.profile?.shopName || "";
   document.getElementById("inv-tagline").value = c.tagline || "";
   document.getElementById("inv-address").value = c.address || "";
   document.getElementById("inv-phone").value = c.phone || "";
@@ -1581,14 +2281,31 @@ function renderLiveInvoicePreview() {
   document.getElementById("invoice-live-preview").innerHTML = buildInvoiceHTML(getSampleSale(cfg), cfg);
 }
 
-function openInvoiceModal(sale, customConfig = null) {
+function openInvoiceModal(sale, customConfig = null, isAdminView = false) {
   state.activeInvoiceSale = sale;
   state.activeInvoiceConfig = customConfig || state.invoiceConfig;
+  state.activeInvoiceIsAdminView = isAdminView;
+  const isUdhaar = normalizePayMode(sale.paymentMode) === "Udhaar";
+  document.getElementById("modal-udhaar-warn").classList.toggle("hidden", !isUdhaar);
+  document.getElementById("modal-wa-phone").value = sale.customerPhone || "";
   document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(sale, state.activeInvoiceConfig);
   document.getElementById("invoice-modal").classList.remove("hidden");
 }
 
-// ---------- CSV BACKUP (WITH SHOP NAME + DATE + TIME IN FILENAME) ----------
+async function maybePersistModalWaPhone(rawPhone) {
+  const clean = String(rawPhone || "").trim();
+  const sale = state.activeInvoiceSale;
+  if (!clean || !sale?.id || state.activeInvoiceIsAdminView || !state.user) return;
+  if (clean === (sale.customerPhone || "").trim()) return;
+  sale.customerPhone = clean;
+  try {
+    await updateDoc(doc(db, `stores/${state.user.uid}/sales/${sale.id}`), { customerPhone: clean });
+  } catch {
+    // Non-blocking convenience save
+  }
+}
+
+// ---------- CSV BACKUP ----------
 function downloadCSV(filename, rows) {
   const csv = rows
     .map((r) => r.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
@@ -1611,7 +2328,10 @@ function switchView(viewName) {
   document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
   document.getElementById(`view-${viewName}`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
-  if (viewName === "invoice") renderLiveInvoicePreview();
+  if (viewName === "settings") {
+    renderSettingsPresetPicker();
+    renderLiveInvoicePreview();
+  }
   if (viewName === "admin" && !state.admin.selectedUid) loadAdminShopsDirectory();
 }
 
@@ -1637,9 +2357,12 @@ function renderAllViews() {
   renderPosFilters();
   renderPosCatalog();
   renderCart();
+  updateEditingBannerUI();
   renderManageItems();
   renderGroupsManager();
+  renderSettingsPresetPicker();
   renderLiveInvoicePreview();
+  loadOnlineModulesCatalog();
   if (state.activeInvoiceSale && !document.getElementById("invoice-modal").classList.contains("hidden")) {
     document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(
       state.activeInvoiceSale,
@@ -1766,18 +2489,26 @@ async function openAdminStoreInspector(targetUid) {
     state.admin.items = itemsSnap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    state.admin.periodMode = "day";
     state.admin.date = getLocalDateISO();
+    state.admin.month = getLocalMonthISO();
     state.admin.invSearch = "";
+
     document.getElementById("admin-inv-search").value = "";
     document.getElementById("admin-date-picker").value = state.admin.date;
-    document.getElementById("admin-insp-shop-name").textContent = prof.shopName || "Store";
+    document.getElementById("admin-month-picker").value = state.admin.month;
+    document.getElementById("admin-period-day-btn").classList.add("active");
+    document.getElementById("admin-period-month-btn").classList.remove("active");
+    document.getElementById("admin-date-picker").classList.remove("hidden");
+    document.getElementById("admin-month-picker").classList.add("hidden");
+    document.getElementById("admin-insp-shop-name").textContent = invCfg.shopName || prof.shopName || "Store";
     document.getElementById("admin-insp-owner").textContent = `${prof.ownerEmail || dirMatch?.ownerEmail || ""} • UID: ${cleanUid}`;
 
     document.getElementById("admin-shops-list-wrap").classList.add("hidden");
     document.getElementById("admin-store-inspector").classList.remove("hidden");
 
     switchAdminSubtab("bills");
-    await loadAdminStoreDay(state.admin.date);
+    await loadAdminStorePeriod();
     renderAdminStoreInventory();
     renderAdminStoreDetails();
   } catch (err) {
@@ -1787,49 +2518,54 @@ async function openAdminStoreInspector(targetUid) {
   }
 }
 
-async function loadAdminStoreDay(dateStr) {
+async function loadAdminStorePeriod() {
   const uid = state.admin.selectedUid;
   if (!uid || !isSuperAdminUser(state.user)) return;
-  state.admin.date = dateStr;
 
   try {
-    const [repSnap, salesSnap] = await Promise.all([
-      getDoc(doc(db, `stores/${uid}/dailyReports/${dateStr}`)),
-      getDocs(query(collection(db, `stores/${uid}/sales`), where("date", "==", dateStr)))
-    ]);
-
-    state.admin.dailyReport = repSnap.exists()
-      ? repSnap.data()
-      : { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 };
-
-    state.admin.sales = salesSnap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-
+    const sales = await fetchSalesForPeriod(
+      uid,
+      state.admin.periodMode,
+      state.admin.date,
+      state.admin.month
+    );
+    state.admin.sales = sales;
+    state.admin.periodSummary = aggregateSalesSummary(sales);
     renderAdminInspectorKPIs();
     renderAdminSalesList();
   } catch (err) {
-    console.error("Admin day load error:", err);
+    console.error("Admin period load error:", err);
     showToast(err.message || t("toastActionError"), true);
   }
 }
 
 function renderAdminInspectorKPIs() {
-  const r = state.admin.dailyReport || {};
-  const rev = safeMoney(r.revenue);
-  const cash = safeMoney(r.cash);
-  const upi = safeMoney(r.upi);
-  const card = safeMoney(r.card);
-  const orders = Math.max(0, Math.round(Number(r.orders || 0)));
-  const units = Math.max(0, round2(r.unitsSold || 0));
-  const lowCount = state.admin.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5)).length;
+  const s = state.admin.periodSummary || {};
+  document.getElementById("admin-kpi-revenue").textContent = fmtInr(s.revenue);
+  document.getElementById("admin-kpi-sales-meta").textContent = `${t("reportColDisc")}: ${fmtInr(s.totalDiscount)}`;
 
-  document.getElementById("admin-kpi-revenue").textContent = `₹${rev.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-  document.getElementById("admin-kpi-units").textContent = `${units} ${t("unitsWord")}`;
-  document.getElementById("admin-kpi-orders").textContent = orders;
-  document.getElementById("admin-kpi-card").textContent = `${t("cardLabel")}: ₹${card.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-  document.getElementById("admin-kpi-cash-upi").textContent = `₹${cash.toLocaleString("en-IN", { maximumFractionDigits: 2 })} / ₹${upi.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-  document.getElementById("admin-kpi-low-stock").textContent = lowCount;
+  const profEl = document.getElementById("admin-kpi-profit");
+  if (s.hasCostData) {
+    profEl.classList.remove("hidden");
+    profEl.textContent = `${t("estProfitLabel")}: ${fmtInr(s.profit)}`;
+  } else {
+    profEl.classList.add("hidden");
+  }
+
+  document.getElementById("admin-kpi-orders").textContent = `${s.orders || 0} ${t("billsWord")}`;
+  document.getElementById("admin-kpi-units").textContent = `${round2(s.unitsSold)} ${t("unitsWord")}`;
+  document.getElementById("admin-kpi-cash").textContent = fmtInr(s.cash);
+  document.getElementById("admin-kpi-upi").textContent = fmtInr(s.upi);
+  document.getElementById("admin-kpi-card").textContent = fmtInr(s.card);
+  document.getElementById("admin-kpi-udhaar").textContent = fmtInr(s.udhaar);
+
+  const outCount = state.admin.items.filter((it) => round2(it.stock) <= 0).length;
+  const lowOnlyCount = state.admin.items.filter((it) => {
+    const st = round2(it.stock);
+    return st > 0 && st <= round2(it.minStock ?? 5);
+  }).length;
+  document.getElementById("admin-kpi-low-stock").textContent = outCount + lowOnlyCount;
+  document.getElementById("admin-kpi-stock-breakdown").textContent = `${outCount} ${t("outShort")} • ${lowOnlyCount} ${t("lowShort")}`;
 }
 
 function renderAdminSalesList() {
@@ -1842,12 +2578,15 @@ function renderAdminSalesList() {
   container.innerHTML = state.admin.sales
     .map((s) => {
       const saved = round2(s.totalDiscount || 0);
+      const isUdhaar = normalizePayMode(s.paymentMode) === "Udhaar";
       return `
       <div class="sale-row">
         <div>
-          <div style="font-weight:800;">${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}${
-            saved > 0 ? ` <span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""
-          }</div>
+          <div style="font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}</span>
+            ${isUdhaar ? `<span class="mini-tag udhaar-tag">${esc(t("udhaarPendingTag"))}</span>` : ""}
+            ${saved > 0 ? `<span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""}
+          </div>
           <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">
             ${esc(s.displayTime || s.date)} • ${esc(s.paymentMode)} • ${(s.items || []).length} ${esc(t("itemsWord"))}
             ${s.customerName ? ` • ${esc(s.customerName)}` : ""}
@@ -1861,7 +2600,7 @@ function renderAdminSalesList() {
   container.querySelectorAll(".admin-open-bill").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sale = state.admin.sales.find((x) => x.id === btn.dataset.id);
-      if (sale) openInvoiceModal(sale, state.admin.invoiceConfig);
+      if (sale) openInvoiceModal(sale, state.admin.invoiceConfig, true);
     });
   });
 }
@@ -1884,6 +2623,7 @@ function renderAdminStoreInventory() {
     .map((it) => {
       const discTag = formatAutoDiscTag(it);
       const minPrice = round2(it.minPrice || 0);
+      const costPrice = round2(it.costPrice || 0);
       return `
       <div class="item-card">
         <div>
@@ -1892,6 +2632,7 @@ function renderAdminStoreInventory() {
             ${it.group ? `<span class="mini-tag">${esc(it.group)}</span>` : ""}
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
             ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${costPrice > 0 ? `<span class="mini-tag">${esc(t("costPriceBadge"))} ₹${costPrice}</span>` : ""}
             ${minPrice > 0 ? `<span class="mini-tag min-tag">${esc(t("minPriceBadge"))} ₹${minPrice}</span>` : ""}
             ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
           </div>
@@ -1952,6 +2693,13 @@ function wireEvents() {
   document.getElementById("lang-toggle-btn").addEventListener("click", toggleLang);
   document.getElementById("auth-lang-btn").addEventListener("click", toggleLang);
 
+  // Help (?) buttons on all tabs
+  document.querySelectorAll(".help-btn").forEach((btn) => {
+    btn.addEventListener("click", () => openHelpModal(btn.dataset.help));
+  });
+  document.getElementById("close-help-modal").addEventListener("click", () => document.getElementById("help-modal").classList.add("hidden"));
+  document.getElementById("ok-help-modal").addEventListener("click", () => document.getElementById("help-modal").classList.add("hidden"));
+
   document.getElementById("tab-login-btn").addEventListener("click", () => switchAuthMode("login"));
   document.getElementById("tab-signup-btn").addEventListener("click", () => switchAuthMode("signup"));
 
@@ -2001,9 +2749,7 @@ function wireEvents() {
     try {
       if (state.authMode === "signup") {
         const shopName = document.getElementById("auth-shop-name").value.trim();
-        if (shopName) {
-          state.pendingSignup = { shopName, shopType: state.selectedPreset };
-        }
+        if (shopName) state.pendingSignup = { shopName, shopType: state.selectedPreset };
       } else {
         state.pendingSignup = null;
       }
@@ -2012,30 +2758,24 @@ function wireEvents() {
       await signInWithPopup(auth, provider);
     } catch (err) {
       state.pendingSignup = null;
-      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") {
-        return;
-      }
+      if (err?.code === "auth/popup-closed-by-user" || err?.code === "auth/cancelled-popup-request") return;
       if (err?.code === "auth/popup-blocked") {
         try {
-          const provider = new GoogleAuthProvider();
-          await signInWithRedirect(auth, provider);
+          await signInWithRedirect(auth, new GoogleAuthProvider());
           return;
         } catch (redirErr) {
           errEl.textContent = redirErr.message.replace("Firebase:", "").trim();
           return;
         }
       }
-      if (err?.code === "auth/operation-not-allowed") {
-        errEl.textContent = t("toastGoogleNotEnabled");
-      } else {
-        errEl.textContent = err.message.replace("Firebase:", "").trim();
-      }
+      errEl.textContent = err?.code === "auth/operation-not-allowed"
+        ? t("toastGoogleNotEnabled")
+        : err.message.replace("Firebase:", "").trim();
     } finally {
       btn.disabled = false;
     }
   });
 
-  // First-time Google Store Setup submission
   document.getElementById("google-setup-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const user = state.pendingGoogleUser || state.user;
@@ -2048,7 +2788,6 @@ function wireEvents() {
       state.pendingGoogleUser = null;
       await attachStoreListenersAndEnter(user);
     } catch (err) {
-      console.error("Google store setup error:", err);
       showToast(err.message || t("toastActionError"), true);
     } finally {
       btn.disabled = false;
@@ -2066,13 +2805,17 @@ function wireEvents() {
     state.invoiceConfig = getDefaultInvoiceConfig();
     state.items = [];
     state.sales = [];
-    state.dailyReport = { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0, totalDiscount: 0 };
+    state.stagedModule = null;
+    state.editingSale = null;
+    state.reportMode = "day";
     state.reportDate = getLocalDateISO();
+    state.reportMonth = getLocalMonthISO();
     state.homeFilter = { search: "", group: "", subgroup: "", lowOnly: false };
     state.posFilter = { search: "", group: "", subgroup: "" };
     state.manageSearch = "";
     state.cart = {};
     state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
+    state.paymentMode = "Cash";
     state.activeInvoiceSale = null;
 
     ["home-search", "pos-search", "manage-search", "pos-cust-name", "pos-cust-phone", "auth-password"].forEach((id) => {
@@ -2080,7 +2823,7 @@ function wireEvents() {
       if (el) el.value = "";
     });
     document.getElementById("home-low-stock-chip")?.classList.remove("active");
-    ["item-modal", "restock-modal", "invoice-modal", "google-setup-modal"].forEach((id) => {
+    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "google-setup-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     state.admin.shops = [];
@@ -2088,6 +2831,8 @@ function wireEvents() {
     state.admin.items = [];
     state.admin.sales = [];
     closeAdminStoreInspector();
+    updateEditingBannerUI();
+    syncPosPaymentPills();
     document.getElementById("nav-admin-btn").classList.add("hidden");
     switchView("home");
   }
@@ -2097,7 +2842,7 @@ function wireEvents() {
     await signOut(auth);
   });
 
-  ["item-modal", "restock-modal", "invoice-modal"].forEach((id) => {
+  ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal"].forEach((id) => {
     const backdrop = document.getElementById(id);
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) backdrop.classList.add("hidden");
@@ -2106,7 +2851,7 @@ function wireEvents() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    ["item-modal", "restock-modal", "invoice-modal"].forEach((id) => {
+    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     closeMobileCart();
@@ -2116,18 +2861,37 @@ function wireEvents() {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
-  // Home filters & Daily Report PDF Download
+  // Home: Day / Month toggle + pickers + Report PDF
+  document.getElementById("period-day-btn").addEventListener("click", () => setReportMode("day"));
+  document.getElementById("period-month-btn").addEventListener("click", () => setReportMode("month"));
   document.getElementById("report-date-picker").addEventListener("change", (e) => {
-    if (e.target.value) loadDailyData(e.target.value);
+    if (e.target.value) {
+      state.reportDate = e.target.value;
+      loadReportData();
+    }
+  });
+  document.getElementById("report-month-picker").addEventListener("change", (e) => {
+    if (e.target.value) {
+      state.reportMonth = e.target.value;
+      loadReportData();
+    }
   });
   document.getElementById("download-daily-report-pdf-btn").addEventListener("click", (e) => {
-    const lowStockItems = state.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5));
+    const outCount = state.items.filter((it) => round2(it.stock) <= 0).length;
+    const lowOnlyCount = state.items.filter((it) => {
+      const st = round2(it.stock);
+      return st > 0 && st <= round2(it.minStock ?? 5);
+    }).length;
+    const lowStockItems = state.items.filter((it) => round2(it.stock) <= round2(it.minStock ?? 5));
     downloadDailyReportPDF(
       {
-        date: state.reportDate,
-        dailyReport: state.dailyReport,
+        date: state.reportMode === "month" ? state.reportMonth : state.reportDate,
+        periodMode: state.reportMode,
+        dailyReport: state.periodSummary,
         sales: state.sales,
-        lowStockItems
+        lowStockItems,
+        outCount,
+        lowOnlyCount
       },
       state.invoiceConfig,
       showToast,
@@ -2147,13 +2911,57 @@ function wireEvents() {
   document.getElementById("home-low-stock-chip").addEventListener("click", toggleLowOnly);
   document.getElementById("kpi-low-stock-card").addEventListener("click", toggleLowOnly);
 
-  // POS filters & controls
+  // Udhaar Settle Modal
+  document.querySelectorAll(".settle-mode-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.settleMode = btn.dataset.mode;
+      document.querySelectorAll(".settle-mode-pill").forEach((x) => x.classList.toggle("active", x === btn));
+    });
+  });
+  document.getElementById("confirm-settle-btn").addEventListener("click", confirmSettleUdhaar);
+  document.getElementById("close-settle-modal").addEventListener("click", () => document.getElementById("settle-modal").classList.add("hidden"));
+  document.getElementById("cancel-settle-modal").addEventListener("click", () => document.getElementById("settle-modal").classList.add("hidden"));
+
+  // POS filters, Misc Item, Edit Bill & Payment Controls
   document.getElementById("pos-search").addEventListener("input", (e) => {
     state.posFilter.search = e.target.value;
     renderPosCatalog();
   });
+  document.getElementById("cancel-edit-bill-btn").addEventListener("click", cancelEditingSale);
 
-  // Overall Bill Discount controls
+  const openMiscModal = () => {
+    document.getElementById("misc-name").value = "";
+    document.getElementById("misc-price").value = "";
+    document.getElementById("misc-qty").value = 1;
+    document.getElementById("misc-unit").value = "pcs";
+    document.getElementById("misc-modal").classList.remove("hidden");
+    setTimeout(() => document.getElementById("misc-name").focus(), 60);
+  };
+  document.getElementById("open-misc-modal-btn").addEventListener("click", openMiscModal);
+  document.getElementById("cart-add-misc-btn").addEventListener("click", openMiscModal);
+  document.getElementById("close-misc-modal").addEventListener("click", () => document.getElementById("misc-modal").classList.add("hidden"));
+  document.getElementById("cancel-misc-modal").addEventListener("click", () => document.getElementById("misc-modal").classList.add("hidden"));
+  document.getElementById("misc-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = document.getElementById("misc-name").value.trim();
+    const price = safeMoney(document.getElementById("misc-price").value);
+    const qty = round2(document.getElementById("misc-qty").value || 1);
+    const unit = document.getElementById("misc-unit").value.trim() || "pcs";
+    if (!name || qty <= 0) return;
+
+    const miscKey = `misc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    state.cart[miscKey] = {
+      qty,
+      discountType: "percent",
+      discountVal: 0,
+      isAutoAmount: false,
+      isMisc: true,
+      miscItem: { name, price, unit }
+    };
+    document.getElementById("misc-modal").classList.add("hidden");
+    renderCart();
+  });
+
   document.getElementById("bill-disc-mode-pct").addEventListener("click", () => {
     state.billDiscount.type = "percent";
     state.billDiscount.val = Math.min(100, Math.max(0, round2(state.billDiscount.val)));
@@ -2175,10 +2983,10 @@ function wireEvents() {
     renderCart();
   });
 
-  document.querySelectorAll(".pay-pill").forEach((btn) => {
+  document.querySelectorAll(".pay-pill[data-pay]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.paymentMode = btn.dataset.pay;
-      document.querySelectorAll(".pay-pill").forEach((x) => x.classList.toggle("active", x === btn));
+      state.paymentMode = normalizePayMode(btn.dataset.pay);
+      syncPosPaymentPills();
     });
   });
   document.getElementById("complete-sale-btn").addEventListener("click", completeSale);
@@ -2195,7 +3003,7 @@ function wireEvents() {
   document.getElementById("close-item-modal").addEventListener("click", () => document.getElementById("item-modal").classList.add("hidden"));
   document.getElementById("cancel-item-modal").addEventListener("click", () => document.getElementById("item-modal").classList.add("hidden"));
 
-  ["item-price", "item-min-price", "item-auto-disc-type", "item-auto-disc-val"].forEach((id) => {
+  ["item-price", "item-cost-price", "item-min-price", "item-auto-disc-type", "item-auto-disc-val"].forEach((id) => {
     document.getElementById(id).addEventListener("input", updateItemModalPricingHint);
     document.getElementById(id).addEventListener("change", updateItemModalPricingHint);
   });
@@ -2215,6 +3023,7 @@ function wireEvents() {
         group: document.getElementById("item-group").value,
         subgroup: document.getElementById("item-subgroup").value,
         price: safeMoney(document.getElementById("item-price").value),
+        costPrice: safeMoney(document.getElementById("item-cost-price").value),
         minPrice: safeMoney(document.getElementById("item-min-price").value),
         autoDiscountType: autoDiscVal > 0 ? autoDiscType : "none",
         autoDiscountVal: autoDiscVal,
@@ -2234,7 +3043,6 @@ function wireEvents() {
       document.getElementById("item-modal").classList.add("hidden");
       showToast(t("toastItemSaved"));
     } catch (err) {
-      console.error("Save item error:", err);
       showToast(err.message || t("toastActionError"), true);
     } finally {
       saveBtn.disabled = false;
@@ -2299,49 +3107,88 @@ function wireEvents() {
     }
   });
 
-  // CSV Exports (with Shop Name + Date + Time in Filename)
+  // CSV Exports
   document.getElementById("export-inv-csv-btn").addEventListener("click", () => {
     const rows = [
-      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
+      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "CostPrice", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
       ...state.items.map((i) => [
-        i.name,
-        i.group,
-        i.subgroup,
-        i.sizeTag || "",
-        i.price,
-        i.minPrice || 0,
-        i.autoDiscountType || "none",
-        i.autoDiscountVal || 0,
-        i.unit,
-        i.stock,
-        i.minStock
+        i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.costPrice || 0, i.minPrice || 0,
+        i.autoDiscountType || "none", i.autoDiscountVal || 0, i.unit, i.stock, i.minStock
       ])
     ];
-    const fname = buildStampedFilename(getActiveShopName(), "Inventory", "csv");
-    downloadCSV(fname, rows);
+    downloadCSV(buildStampedFilename(getActiveShopName(), "Inventory", "csv"), rows);
   });
 
   document.getElementById("export-sales-csv-btn").addEventListener("click", () => {
+    const periodLabel = state.reportMode === "month" ? state.reportMonth : state.reportDate;
+    const hasUdhaar = state.sales.some((s) => normalizePayMode(s.paymentMode) === "Udhaar");
     const rows = [
-      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "Items"],
+      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "EstProfit", "Items"],
       ...state.sales.map((s) => [
-        s.invoiceNo,
-        s.date,
-        s.displayTime,
-        s.customerName || "",
-        s.customerPhone || "",
-        s.paymentMode,
-        s.subtotal ?? s.total,
-        s.totalDiscount ?? 0,
-        s.total,
+        s.invoiceNo, s.date, s.displayTime, s.customerName || "", s.customerPhone || "",
+        s.paymentMode, s.subtotal ?? s.total, s.totalDiscount ?? 0, s.total, s.totalProfit ?? 0,
         (s.items || []).map((x) => `${x.name} x${x.qty} (MRP:${x.mrp ?? x.price})`).join(" | ")
       ])
     ];
-    const fname = buildStampedFilename(getActiveShopName(), `Sales-${state.reportDate}`, "csv");
-    downloadCSV(fname, rows);
+    const tag = `Sales-${periodLabel}${hasUdhaar ? "_WithUDHAAR" : ""}`;
+    downloadCSV(buildStampedFilename(getActiveShopName(), tag, "csv"), rows);
   });
 
-  // Customize Invoice & Preset Discounts form
+  // Settings: Store Type Switch (for empty stores)
+  document.getElementById("apply-store-type-btn").addEventListener("click", async (e) => {
+    if (state.items.length > 0 || !state.user) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const uid = state.user.uid;
+      const preset = getPreset(state.settingsSelectedPreset);
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, `stores/${uid}/meta/profile`),
+        {
+          shopType: preset.id,
+          units: preset.units,
+          hasSizeTag: preset.hasSizeTag,
+          sizeOptions: preset.sizeOptions,
+          customIcon: ""
+        },
+        { merge: true }
+      );
+      batch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: preset.groups });
+      batch.set(doc(db, `stores/${uid}`), { shopType: preset.id, updatedAt: serverTimestamp() }, { merge: true });
+      await batch.commit();
+      showToast(t("toastStoreTypeChanged"));
+    } catch (err) {
+      showToast(err.message || t("toastActionError"), true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Settings: Shop Modules Upload / Export / Import
+  document.getElementById("upload-module-btn").addEventListener("click", () => {
+    document.getElementById("module-file-input").value = "";
+    document.getElementById("module-file-input").click();
+  });
+  document.getElementById("module-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      stageModuleForPreview(JSON.parse(text));
+    } catch {
+      showToast(t("toastModuleInvalid"), true);
+    }
+  });
+  document.getElementById("module-import-merge-btn").addEventListener("click", () => applyStagedModule("merge"));
+  document.getElementById("module-import-replace-btn").addEventListener("click", () => applyStagedModule("replace"));
+  document.getElementById("module-import-cancel-btn").addEventListener("click", () => {
+    state.stagedModule = null;
+    document.getElementById("module-preview-box").classList.add("hidden");
+  });
+  document.getElementById("export-module-btn").addEventListener("click", exportCurrentStoreAsModule);
+
+  // Settings: Unified Store Name + Invoice & POS Config Form
   const invForm = document.getElementById("invoice-config-form");
   invForm.addEventListener("input", renderLiveInvoicePreview);
   invForm.addEventListener("change", renderLiveInvoicePreview);
@@ -2350,11 +3197,15 @@ function wireEvents() {
     const saveBtn = document.getElementById("save-invoice-btn");
     saveBtn.disabled = true;
     try {
+      const uid = state.user.uid;
       const cfg = readInvoiceForm();
-      await setDoc(doc(db, `stores/${state.user.uid}/meta/invoiceConfig`), cfg, { merge: true });
+      const batch = writeBatch(db);
+      batch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), cfg, { merge: true });
       if (cfg.shopName) {
-        syncStoreDirectoryDoc(state.user.uid, { shopName: cfg.shopName });
+        batch.set(doc(db, `stores/${uid}/meta/profile`), { shopName: cfg.shopName }, { merge: true });
+        batch.set(doc(db, `stores/${uid}`), { shopName: cfg.shopName, updatedAt: serverTimestamp() }, { merge: true });
       }
+      await batch.commit();
       document.getElementById("inv-disc-presets").value = cfg.discountPresets.join(", ");
       showToast(t("toastInvoiceSaved"));
     } catch (err) {
@@ -2368,14 +3219,38 @@ function wireEvents() {
     downloadInvoicePDF(getSampleSale(cfg), cfg, showToast, e.currentTarget);
   });
 
-  // Invoice Modal Actions
+  // Bill Ready Modal Actions (PDF Share, WhatsApp Text Bill, Download PDF, Print)
   document.getElementById("close-invoice-modal").addEventListener("click", () => {
     document.getElementById("invoice-modal").classList.add("hidden");
   });
-  document.getElementById("modal-whatsapp-btn").addEventListener("click", (e) => {
-    if (state.activeInvoiceSale) {
-      shareInvoiceWhatsApp(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig, showToast, e.currentTarget);
+  document.getElementById("modal-whatsapp-btn").addEventListener("click", async (e) => {
+    if (!state.activeInvoiceSale) return;
+    const phone = document.getElementById("modal-wa-phone").value.trim();
+    await maybePersistModalWaPhone(phone);
+    shareInvoiceWhatsApp(
+      state.activeInvoiceSale,
+      state.activeInvoiceConfig || state.invoiceConfig,
+      showToast,
+      e.currentTarget,
+      phone
+    );
+  });
+  document.getElementById("modal-wa-text-btn").addEventListener("click", async () => {
+    if (!state.activeInvoiceSale) return;
+    const phoneInput = document.getElementById("modal-wa-phone");
+    const phone = phoneInput.value.trim();
+    if (!normalizeWaPhone(phone)) {
+      showToast(t("askWaPhonePrompt"), true);
+      phoneInput.focus();
+      return;
     }
+    await maybePersistModalWaPhone(phone);
+    sendInvoiceWhatsAppText(
+      state.activeInvoiceSale,
+      state.activeInvoiceConfig || state.invoiceConfig,
+      phone,
+      showToast
+    );
   });
   document.getElementById("modal-download-pdf-btn").addEventListener("click", (e) => {
     if (state.activeInvoiceSale) {
@@ -2397,18 +3272,52 @@ function wireEvents() {
     if (uidVal) openAdminStoreInspector(uidVal);
   });
   document.getElementById("admin-back-btn").addEventListener("click", closeAdminStoreInspector);
+
+  document.getElementById("admin-period-day-btn").addEventListener("click", () => {
+    state.admin.periodMode = "day";
+    document.getElementById("admin-period-day-btn").classList.add("active");
+    document.getElementById("admin-period-month-btn").classList.remove("active");
+    document.getElementById("admin-date-picker").classList.remove("hidden");
+    document.getElementById("admin-month-picker").classList.add("hidden");
+    loadAdminStorePeriod();
+  });
+  document.getElementById("admin-period-month-btn").addEventListener("click", () => {
+    state.admin.periodMode = "month";
+    document.getElementById("admin-period-day-btn").classList.remove("active");
+    document.getElementById("admin-period-month-btn").classList.add("active");
+    document.getElementById("admin-date-picker").classList.add("hidden");
+    document.getElementById("admin-month-picker").classList.remove("hidden");
+    loadAdminStorePeriod();
+  });
   document.getElementById("admin-date-picker").addEventListener("change", (e) => {
-    if (e.target.value) loadAdminStoreDay(e.target.value);
+    if (e.target.value) {
+      state.admin.date = e.target.value;
+      loadAdminStorePeriod();
+    }
+  });
+  document.getElementById("admin-month-picker").addEventListener("change", (e) => {
+    if (e.target.value) {
+      state.admin.month = e.target.value;
+      loadAdminStorePeriod();
+    }
   });
   document.getElementById("admin-download-report-btn").addEventListener("click", (e) => {
     if (!state.admin.selectedUid) return;
-    const lowStockItems = state.admin.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5));
+    const outCount = state.admin.items.filter((it) => round2(it.stock) <= 0).length;
+    const lowOnlyCount = state.admin.items.filter((it) => {
+      const st = round2(it.stock);
+      return st > 0 && st <= round2(it.minStock ?? 5);
+    }).length;
+    const lowStockItems = state.admin.items.filter((it) => round2(it.stock) <= round2(it.minStock ?? 5));
     downloadDailyReportPDF(
       {
-        date: state.admin.date,
-        dailyReport: state.admin.dailyReport,
+        date: state.admin.periodMode === "month" ? state.admin.month : state.admin.date,
+        periodMode: state.admin.periodMode,
+        dailyReport: state.admin.periodSummary,
         sales: state.admin.sales,
-        lowStockItems
+        lowStockItems,
+        outCount,
+        lowOnlyCount
       },
       state.admin.invoiceConfig,
       showToast,
@@ -2426,9 +3335,9 @@ function wireEvents() {
     if (!state.admin.selectedUid) return;
     const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
     const rows = [
-      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
+      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "CostPrice", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
       ...state.admin.items.map((i) => [
-        i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.minPrice || 0,
+        i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.costPrice || 0, i.minPrice || 0,
         i.autoDiscountType || "none", i.autoDiscountVal || 0, i.unit, i.stock, i.minStock
       ])
     ];
@@ -2437,15 +3346,16 @@ function wireEvents() {
   document.getElementById("admin-export-sales-csv-btn").addEventListener("click", () => {
     if (!state.admin.selectedUid) return;
     const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
+    const periodLabel = state.admin.periodMode === "month" ? state.admin.month : state.admin.date;
     const rows = [
-      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "Items"],
+      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "EstProfit", "Items"],
       ...state.admin.sales.map((s) => [
         s.invoiceNo, s.date, s.displayTime, s.customerName || "", s.customerPhone || "",
-        s.paymentMode, s.subtotal ?? s.total, s.totalDiscount ?? 0, s.total,
+        s.paymentMode, s.subtotal ?? s.total, s.totalDiscount ?? 0, s.total, s.totalProfit ?? 0,
         (s.items || []).map((x) => `${x.name} x${x.qty} (MRP:${x.mrp ?? x.price})`).join(" | ")
       ])
     ];
-    downloadCSV(buildStampedFilename(shopName, `Sales-${state.admin.date}`, "csv"), rows);
+    downloadCSV(buildStampedFilename(shopName, `Sales-${periodLabel}`, "csv"), rows);
   });
 }
 
@@ -2459,7 +3369,6 @@ wireEvents();
 if (!isFirebaseConfigured()) {
   document.getElementById("config-warning").classList.remove("hidden");
 } else {
-  // Handle redirect-based Google sign-in fallback silently if triggered
   getRedirectResult(auth).catch((err) => {
     if (err && err.code !== "auth/popup-closed-by-user") {
       const errEl = document.getElementById("auth-error");
@@ -2478,6 +3387,7 @@ if (!isFirebaseConfigured()) {
       state.items = [];
       state.sales = [];
       state.cart = {};
+      state.editingSale = null;
       state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
       document.getElementById("google-setup-modal").classList.add("hidden");
       document.getElementById("app-shell").classList.add("hidden");
