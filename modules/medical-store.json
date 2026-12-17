@@ -1,0 +1,108 @@
+{
+  "format": "sarthipos-module-v1",
+  "id": "medical-pharmacy",
+  "icon": "medication",
+  "name": {
+    "en": "Medical / Pharmacy Store",
+    "hi": "मेडिकल / दवा दुकान"
+  },
+  "desc": {
+    "en": "OTC medicines, syrups, first aid, baby & hygiene care",
+    "hi": "दवाइयाँ, सिरप, फर्स्ट एड, बेबी और हेल्थ केयर"
+  },
+  "units": [
+    "strip",
+    "bottle",
+    "tube",
+    "pcs",
+    "box",
+    "pkt"
+  ],
+  "hasSizeTag": false,
+  "sizeOptions": [],
+  "groups": {
+    "Tablets & Capsules": [
+      "Fever & Pain",
+      "Cold & Cough",
+      "Acidity & Digestion",
+      "Vitamins"
+    ],
+    "Syrups & Drops": [
+      "Cough Syrups",
+      "Pediatric Drops",
+      "Digestive Tonics"
+    ],
+    "First Aid & Ointments": [
+      "Bandages & Cotton",
+      "Antiseptic",
+      "Pain Relief Balms"
+    ],
+    "Baby & Personal Care": [
+      "Diapers & Wipes",
+      "ORS & Nutrition",
+      "Masks & Sanitizers"
+    ]
+  },
+  "items": [
+    {
+      "name": "Paracetamol 500mg (10 Tabs)",
+      "group": "Tablets & Capsules",
+      "subgroup": "Fever & Pain",
+      "price": 20,
+      "costPrice": 14,
+      "minPrice": 18,
+      "unit": "strip",
+      "minStock": 15
+    },
+    {
+      "name": "Antacid Gel 170ml",
+      "group": "Syrups & Drops",
+      "subgroup": "Digestive Tonics",
+      "price": 135,
+      "costPrice": 102,
+      "minPrice": 120,
+      "unit": "bottle",
+      "minStock": 6
+    },
+    {
+      "name": "ORS Electrolyte Powder 21g",
+      "group": "Baby & Personal Care",
+      "subgroup": "ORS & Nutrition",
+      "price": 22,
+      "costPrice": 16,
+      "minPrice": 20,
+      "unit": "pkt",
+      "minStock": 20
+    },
+    {
+      "name": "Antiseptic Liquid 100ml",
+      "group": "First Aid & Ointments",
+      "subgroup": "Antiseptic",
+      "price": 75,
+      "costPrice": 58,
+      "minPrice": 68,
+      "unit": "bottle",
+      "minStock": 8
+    },
+    {
+      "name": "Pain Relief Balm 25g",
+      "group": "First Aid & Ointments",
+      "subgroup": "Pain Relief Balms",
+      "price": 95,
+      "costPrice": 74,
+      "minPrice": 85,
+      "unit": "pcs",
+      "minStock": 10
+    },
+    {
+      "name": "Sterile Bandage Roll",
+      "group": "First Aid & Ointments",
+      "subgroup": "Bandages & Cotton",
+      "price": 25,
+      "costPrice": 15,
+      "minPrice": 20,
+      "unit": "pcs",
+      "minStock": 15
+    }
+  ]
+}

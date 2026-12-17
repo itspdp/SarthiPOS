@@ -1,0 +1,107 @@
+{
+  "format": "sarthipos-module-v1",
+  "id": "mobile-accessories",
+  "icon": "smartphone",
+  "name": {
+    "en": "Mobile & Accessories Shop",
+    "hi": "मोबाइल और एक्सेसरीज़ शॉप"
+  },
+  "desc": {
+    "en": "Chargers, cables, tempered glass, covers & audio",
+    "hi": "चार्जर, केबल, टेम्पर्ड ग्लास, कवर और ईयरफोन"
+  },
+  "units": [
+    "pcs",
+    "pair",
+    "set",
+    "box"
+  ],
+  "hasSizeTag": false,
+  "sizeOptions": [],
+  "groups": {
+    "Charging & Power": [
+      "Fast Chargers",
+      "Type-C Cables",
+      "Power Banks",
+      "Car Chargers"
+    ],
+    "Protection": [
+      "Tempered Glass",
+      "Back Covers",
+      "Camera Rings"
+    ],
+    "Audio": [
+      "Wired Earphones",
+      "Neckbands",
+      "TWS Earbuds",
+      "Bluetooth Speakers"
+    ],
+    "Storage & Adapters": [
+      "Memory Cards",
+      "Pen Drives",
+      "OTG & Aux Cables"
+    ]
+  },
+  "items": [
+    {
+      "name": "20W Type-C Fast Charger",
+      "group": "Charging & Power",
+      "subgroup": "Fast Chargers",
+      "price": 450,
+      "costPrice": 240,
+      "minPrice": 350,
+      "unit": "pcs",
+      "minStock": 6
+    },
+    {
+      "name": "Braided Type-C Data Cable 1m",
+      "group": "Charging & Power",
+      "subgroup": "Type-C Cables",
+      "price": 180,
+      "costPrice": 75,
+      "minPrice": 120,
+      "unit": "pcs",
+      "minStock": 12
+    },
+    {
+      "name": "11D Full Glue Tempered Glass",
+      "group": "Protection",
+      "subgroup": "Tempered Glass",
+      "price": 120,
+      "costPrice": 30,
+      "minPrice": 80,
+      "unit": "pcs",
+      "minStock": 20
+    },
+    {
+      "name": "Silicone Shockproof Back Cover",
+      "group": "Protection",
+      "subgroup": "Back Covers",
+      "price": 200,
+      "costPrice": 70,
+      "minPrice": 140,
+      "unit": "pcs",
+      "minStock": 15
+    },
+    {
+      "name": "Bluetooth Neckband (30h)",
+      "group": "Audio",
+      "subgroup": "Neckbands",
+      "price": 699,
+      "costPrice": 380,
+      "minPrice": 550,
+      "unit": "pcs",
+      "minStock": 5
+    },
+    {
+      "name": "64GB MicroSD Memory Card",
+      "group": "Storage & Adapters",
+      "subgroup": "Memory Cards",
+      "price": 520,
+      "costPrice": 390,
+      "minPrice": 460,
+      "unit": "pcs",
+      "minStock": 6
+    }
+  ]
+}

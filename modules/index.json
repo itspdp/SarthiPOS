@@ -1,0 +1,34 @@
+{
+  "modules": [
+    {
+      "id": "medical-pharmacy",
+      "file": "medical-store.json",
+      "icon": "medication",
+      "name": {
+        "en": "Medical / Pharmacy Store",
+        "hi": "मेडिकल / दवा दुकान"
+      },
+      "desc": {
+        "en": "OTC medicines, syrups, first aid, baby & hygiene care",
+        "hi": "दवाइयाँ, सिरप, फर्स्ट एड, बेबी और हेल्थ केयर"
+      },
+      "itemCount": 6,
+      "groupCount": 4
+    },
+    {
+      "id": "mobile-accessories",
+      "file": "mobile-accessories.json",
+      "icon": "smartphone",
+      "name": {
+        "en": "Mobile & Accessories Shop",
+        "hi": "मोबाइल और एक्सेसरीज़ शॉप"
+      },
+      "desc": {
+        "en": "Chargers, cables, tempered glass, covers & audio",
+        "hi": "चार्जर, केबल, टेम्पर्ड ग्लास, कवर और ईयरफोन"
+      },
+      "itemCount": 6,
+      "groupCount": 4
+    }
+  ]
+}
