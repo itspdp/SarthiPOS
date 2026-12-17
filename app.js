@@ -40,6 +40,22 @@ import {
   printInvoice
 } from "./invoice.js";
 
+// =====================================================================
+// SINGLE SUPERADMIN CONFIGURATION
+// Paste the ONE Superadmin User UID from Firebase Console -> Authentication -> Users
+// (Must match the exact same UID in firestore.rules)
+// =====================================================================
+const SUPERADMIN_UID = "PASTE_SUPERADMIN_UID_HERE";
+
+function isSuperAdminUser(user) {
+  return Boolean(
+    user &&
+    SUPERADMIN_UID &&
+    !SUPERADMIN_UID.startsWith("PASTE_") &&
+    user.uid === SUPERADMIN_UID
+  );
+}
+
 // ---------- SAFE HELPERS ----------
 function safeGetStorage(key, fallback) {
   try {
@@ -124,8 +140,23 @@ const state = {
   billDiscount: { type: "percent", val: 0, overrideItemDiscounts: true },
   paymentMode: "Cash",
   activeInvoiceSale: null,
+  activeInvoiceConfig: null,
   lastTappedItemId: null,
-  unsubs: []
+  unsubs: [],
+  admin: {
+    shops: [],
+    search: "",
+    selectedUid: null,
+    subtab: "bills",
+    date: getLocalDateISO(),
+    profile: null,
+    invoiceConfig: null,
+    taxonomy: { groups: {} },
+    items: [],
+    sales: [],
+    dailyReport: { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 },
+    invSearch: ""
+  }
 };
 
 // ---------- SMART PRICING & DISCOUNT ENGINE ----------
@@ -332,14 +363,45 @@ function switchAuthMode(mode) {
   document.getElementById("auth-error").textContent = "";
 }
 
-async function seedNewStore(uid, shopName, shopType) {
+async function syncStoreDirectoryDoc(uid, fields) {
+  try {
+    await setDoc(
+      doc(db, `stores/${uid}`),
+      {
+        ...fields,
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn("Store index sync skipped:", err?.message || err);
+  }
+}
+
+async function seedNewStore(uid, shopName, shopType, userObj = null) {
   const preset = getPreset(shopType);
   const cleanName = (shopName || "").trim() || preset.name.en;
+  const ownerEmail = userObj?.email || state.user?.email || "";
+  const ownerName = userObj?.displayName || state.user?.displayName || "";
   const batch = writeBatch(db);
+
+  batch.set(
+    doc(db, `stores/${uid}`),
+    {
+      shopName: cleanName,
+      shopType: preset.id,
+      ownerEmail,
+      ownerName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
 
   batch.set(doc(db, `stores/${uid}/meta/profile`), {
     shopName: cleanName,
     shopType: preset.id,
+    ownerEmail,
     units: preset.units,
     hasSizeTag: preset.hasSizeTag,
     sizeOptions: preset.sizeOptions,
@@ -388,6 +450,7 @@ async function attachStoreListenersAndEnter(user) {
   const uid = user.uid;
   const profileRef = doc(db, `stores/${uid}/meta/profile`);
 
+  let directorySynced = false;
   state.unsubs.push(
     onSnapshot(profileRef, (snap) => {
       if (!snap.exists()) return;
@@ -395,6 +458,15 @@ async function attachStoreListenersAndEnter(user) {
       const preset = getPreset(state.profile.shopType);
       document.getElementById("top-shop-name").textContent = state.profile.shopName || "SarthiPOS";
       document.getElementById("top-shop-icon").textContent = preset.icon;
+      if (!directorySynced) {
+        directorySynced = true;
+        syncStoreDirectoryDoc(uid, {
+          shopName: state.profile.shopName || "SarthiPOS Store",
+          shopType: state.profile.shopType || "custom",
+          ownerEmail: user.email || state.profile.ownerEmail || "",
+          ownerName: user.displayName || ""
+        });
+      }
     })
   );
 
@@ -458,6 +530,8 @@ async function startStoreSession(user) {
   state.user = user;
   clearListeners();
   const uid = user.uid;
+  const isAdmin = isSuperAdminUser(user);
+  document.getElementById("nav-admin-btn").classList.toggle("hidden", !isAdmin);
 
   try {
     const profileRef = doc(db, `stores/${uid}/meta/profile`);
@@ -466,10 +540,18 @@ async function startStoreSession(user) {
       if (state.pendingSignup) {
         const pending = state.pendingSignup;
         state.pendingSignup = null;
-        await seedNewStore(uid, pending.shopName, pending.shopType);
+        await seedNewStore(uid, pending.shopName, pending.shopType, user);
         await attachStoreListenersAndEnter(user);
+      } else if (isAdmin) {
+        // Superadmin signing in directly without a personal store -> open straight into Admin Portal
+        document.getElementById("top-shop-name").textContent = t("adminPortalTitle");
+        document.getElementById("top-shop-icon").textContent = "admin_panel_settings";
+        document.getElementById("google-setup-modal").classList.add("hidden");
+        document.getElementById("auth-screen").classList.add("hidden");
+        document.getElementById("app-shell").classList.remove("hidden");
+        switchView("admin");
+        return;
       } else {
-        // Brand-new Google user logging in from Login tab -> show 1-time Shop Name & Type setup modal
         state.pendingGoogleUser = user;
         const suggested = user.displayName ? `${user.displayName.split(" ")[0]}'s Store` : "";
         document.getElementById("google-shop-name").value = suggested;
@@ -482,6 +564,9 @@ async function startStoreSession(user) {
 
     state.pendingSignup = null;
     await attachStoreListenersAndEnter(user);
+    if (isAdmin) {
+      loadAdminShopsDirectory();
+    }
   } catch (err) {
     console.error("Session start error:", err);
     state.activeSessionUid = null;
@@ -1496,9 +1581,10 @@ function renderLiveInvoicePreview() {
   document.getElementById("invoice-live-preview").innerHTML = buildInvoiceHTML(getSampleSale(cfg), cfg);
 }
 
-function openInvoiceModal(sale) {
+function openInvoiceModal(sale, customConfig = null) {
   state.activeInvoiceSale = sale;
-  document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(sale, state.invoiceConfig);
+  state.activeInvoiceConfig = customConfig || state.invoiceConfig;
+  document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(sale, state.activeInvoiceConfig);
   document.getElementById("invoice-modal").classList.remove("hidden");
 }
 
@@ -1520,11 +1606,13 @@ function downloadCSV(filename, rows) {
 
 // ---------- NAVIGATION & MOBILE CART ----------
 function switchView(viewName) {
+  if (viewName === "admin" && !isSuperAdminUser(state.user)) return;
   closeMobileCart();
   document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
   document.getElementById(`view-${viewName}`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
   if (viewName === "invoice") renderLiveInvoicePreview();
+  if (viewName === "admin" && !state.admin.selectedUid) loadAdminShopsDirectory();
 }
 
 function openMobileCart() {
@@ -1555,9 +1643,306 @@ function renderAllViews() {
   if (state.activeInvoiceSale && !document.getElementById("invoice-modal").classList.contains("hidden")) {
     document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(
       state.activeInvoiceSale,
-      state.invoiceConfig
+      state.activeInvoiceConfig || state.invoiceConfig
     );
   }
+  if (isSuperAdminUser(state.user)) {
+    if (state.admin.selectedUid) {
+      renderAdminInspectorKPIs();
+      renderAdminSalesList();
+      renderAdminStoreInventory();
+      renderAdminStoreDetails();
+    } else if (state.admin.shops.length) {
+      renderAdminShopsGrid();
+    }
+  }
+}
+
+// ---------- SUPERADMIN PORTAL ----------
+async function loadAdminShopsDirectory() {
+  if (!isSuperAdminUser(state.user)) return;
+  const statusEl = document.getElementById("admin-status-msg");
+  const grid = document.getElementById("admin-shops-grid");
+  statusEl.textContent = t("pleaseWait");
+
+  try {
+    const snap = await getDocs(collection(db, "stores"));
+    state.admin.shops = snap.docs
+      .map((d) => ({ uid: d.id, ...d.data() }))
+      .sort((a, b) => (a.shopName || "").localeCompare(b.shopName || ""));
+    renderAdminShopsGrid();
+  } catch (err) {
+    console.error("Superadmin list error:", err);
+    const isPerm = err?.code === "permission-denied" || String(err?.message || "").includes("permission");
+    statusEl.textContent = isPerm ? t("adminPermissionDenied") : err.message || t("toastActionError");
+    grid.innerHTML = "";
+  }
+}
+
+function renderAdminShopsGrid() {
+  const statusEl = document.getElementById("admin-status-msg");
+  const grid = document.getElementById("admin-shops-grid");
+  const q = state.admin.search.trim().toLowerCase();
+  const lang = getLang();
+
+  const filtered = state.admin.shops.filter((s) => {
+    if (!q) return true;
+    const preset = getPreset(s.shopType);
+    const hay = `${s.shopName || ""} ${s.ownerEmail || ""} ${s.uid} ${preset.name.en} ${preset.name.hi}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  statusEl.textContent = `${t("adminTotalShops")}: ${state.admin.shops.length}`;
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="panel-card" style="grid-column:1/-1;text-align:center;color:var(--md-on-surface-variant);">${esc(t("adminNoShopsFound"))}</div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered
+    .map((s) => {
+      const preset = getPreset(s.shopType);
+      return `
+      <div class="shop-card">
+        <div>
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+            <div class="shop-pill-icon"><span class="material-symbols-rounded">${preset.icon}</span></div>
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:1rem;word-break:break-word;">${esc(s.shopName || "Unnamed Store")}</div>
+              <div style="font-size:0.78rem;color:var(--md-on-surface-variant);word-break:break-all;">${esc(s.ownerEmail || s.uid)}</div>
+            </div>
+          </div>
+          <div class="item-tags">
+            <span class="mini-tag">${esc(preset.name[lang])}</span>
+            <span class="mini-tag" style="font-family:monospace;font-size:0.68rem;">${esc(s.uid.slice(0, 10))}…</span>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm btn-full admin-inspect-btn" data-uid="${esc(s.uid)}">
+          <span class="material-symbols-rounded" style="font-size:18px;">visibility</span>
+          <span>${esc(t("adminViewStoreBtn"))}</span>
+        </button>
+      </div>`;
+    })
+    .join("");
+
+  grid.querySelectorAll(".admin-inspect-btn").forEach((btn) => {
+    btn.addEventListener("click", () => openAdminStoreInspector(btn.dataset.uid));
+  });
+}
+
+async function openAdminStoreInspector(targetUid) {
+  if (!isSuperAdminUser(state.user) || !targetUid) return;
+  const cleanUid = targetUid.trim();
+  if (!cleanUid) return;
+
+  showToast(t("adminLoadingStore"));
+  try {
+    const [profSnap, invCfgSnap, taxSnap, itemsSnap] = await Promise.all([
+      getDoc(doc(db, `stores/${cleanUid}/meta/profile`)),
+      getDoc(doc(db, `stores/${cleanUid}/meta/invoiceConfig`)),
+      getDoc(doc(db, `stores/${cleanUid}/meta/taxonomy`)),
+      getDocs(collection(db, `stores/${cleanUid}/items`))
+    ]);
+
+    if (!profSnap.exists() && itemsSnap.empty) {
+      showToast(t("adminStoreNotFound"), true);
+      return;
+    }
+
+    const dirMatch = state.admin.shops.find((x) => x.uid === cleanUid);
+    const prof = profSnap.exists()
+      ? profSnap.data()
+      : { shopName: dirMatch?.shopName || "Store", shopType: dirMatch?.shopType || "custom", ownerEmail: dirMatch?.ownerEmail || "" };
+
+    const defaults = getDefaultInvoiceConfig(prof.shopName);
+    const invCfg = invCfgSnap.exists()
+      ? { ...defaults, ...invCfgSnap.data(), toggles: { ...defaults.toggles, ...(invCfgSnap.data().toggles || {}) } }
+      : defaults;
+
+    state.admin.selectedUid = cleanUid;
+    state.admin.profile = prof;
+    state.admin.invoiceConfig = invCfg;
+    state.admin.taxonomy = taxSnap.exists() ? taxSnap.data() : { groups: {} };
+    state.admin.items = itemsSnap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    state.admin.date = getLocalDateISO();
+    state.admin.invSearch = "";
+    document.getElementById("admin-inv-search").value = "";
+    document.getElementById("admin-date-picker").value = state.admin.date;
+    document.getElementById("admin-insp-shop-name").textContent = prof.shopName || "Store";
+    document.getElementById("admin-insp-owner").textContent = `${prof.ownerEmail || dirMatch?.ownerEmail || ""} • UID: ${cleanUid}`;
+
+    document.getElementById("admin-shops-list-wrap").classList.add("hidden");
+    document.getElementById("admin-store-inspector").classList.remove("hidden");
+
+    switchAdminSubtab("bills");
+    await loadAdminStoreDay(state.admin.date);
+    renderAdminStoreInventory();
+    renderAdminStoreDetails();
+  } catch (err) {
+    console.error("Inspect store error:", err);
+    const isPerm = err?.code === "permission-denied";
+    showToast(isPerm ? t("adminPermissionDenied") : err.message || t("toastActionError"), true);
+  }
+}
+
+async function loadAdminStoreDay(dateStr) {
+  const uid = state.admin.selectedUid;
+  if (!uid || !isSuperAdminUser(state.user)) return;
+  state.admin.date = dateStr;
+
+  try {
+    const [repSnap, salesSnap] = await Promise.all([
+      getDoc(doc(db, `stores/${uid}/dailyReports/${dateStr}`)),
+      getDocs(query(collection(db, `stores/${uid}/sales`), where("date", "==", dateStr)))
+    ]);
+
+    state.admin.dailyReport = repSnap.exists()
+      ? repSnap.data()
+      : { revenue: 0, orders: 0, cash: 0, upi: 0, card: 0, unitsSold: 0 };
+
+    state.admin.sales = salesSnap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+
+    renderAdminInspectorKPIs();
+    renderAdminSalesList();
+  } catch (err) {
+    console.error("Admin day load error:", err);
+    showToast(err.message || t("toastActionError"), true);
+  }
+}
+
+function renderAdminInspectorKPIs() {
+  const r = state.admin.dailyReport || {};
+  const rev = safeMoney(r.revenue);
+  const cash = safeMoney(r.cash);
+  const upi = safeMoney(r.upi);
+  const card = safeMoney(r.card);
+  const orders = Math.max(0, Math.round(Number(r.orders || 0)));
+  const units = Math.max(0, round2(r.unitsSold || 0));
+  const lowCount = state.admin.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5)).length;
+
+  document.getElementById("admin-kpi-revenue").textContent = `₹${rev.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  document.getElementById("admin-kpi-units").textContent = `${units} ${t("unitsWord")}`;
+  document.getElementById("admin-kpi-orders").textContent = orders;
+  document.getElementById("admin-kpi-card").textContent = `${t("cardLabel")}: ₹${card.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  document.getElementById("admin-kpi-cash-upi").textContent = `₹${cash.toLocaleString("en-IN", { maximumFractionDigits: 2 })} / ₹${upi.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  document.getElementById("admin-kpi-low-stock").textContent = lowCount;
+}
+
+function renderAdminSalesList() {
+  const container = document.getElementById("admin-sales-list");
+  if (!state.admin.sales.length) {
+    container.innerHTML = `<p style="color:var(--md-on-surface-variant);font-size:0.9rem;">${esc(t("noSalesYet"))}</p>`;
+    return;
+  }
+
+  container.innerHTML = state.admin.sales
+    .map((s) => {
+      const saved = round2(s.totalDiscount || 0);
+      return `
+      <div class="sale-row">
+        <div>
+          <div style="font-weight:800;">${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}${
+            saved > 0 ? ` <span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""
+          }</div>
+          <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">
+            ${esc(s.displayTime || s.date)} • ${esc(s.paymentMode)} • ${(s.items || []).length} ${esc(t("itemsWord"))}
+            ${s.customerName ? ` • ${esc(s.customerName)}` : ""}
+          </div>
+        </div>
+        <button type="button" class="btn btn-tonal btn-sm admin-open-bill" data-id="${s.id}">${esc(t("viewBill"))}</button>
+      </div>`;
+    })
+    .join("");
+
+  container.querySelectorAll(".admin-open-bill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sale = state.admin.sales.find((x) => x.id === btn.dataset.id);
+      if (sale) openInvoiceModal(sale, state.admin.invoiceConfig);
+    });
+  });
+}
+
+function renderAdminStoreInventory() {
+  const grid = document.getElementById("admin-inventory-grid");
+  const q = state.admin.invSearch.trim().toLowerCase();
+  const list = q
+    ? state.admin.items.filter((it) =>
+        `${it.name} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase().includes(q)
+      )
+    : state.admin.items;
+
+  if (!list.length) {
+    grid.innerHTML = `<div class="panel-card" style="grid-column:1/-1;text-align:center;color:var(--md-on-surface-variant);">${esc(t("noItemsYet"))}</div>`;
+    return;
+  }
+
+  grid.innerHTML = list
+    .map((it) => {
+      const discTag = formatAutoDiscTag(it);
+      const minPrice = round2(it.minPrice || 0);
+      return `
+      <div class="item-card">
+        <div>
+          <div class="item-name">${esc(it.name)}</div>
+          <div class="item-tags">
+            ${it.group ? `<span class="mini-tag">${esc(it.group)}</span>` : ""}
+            ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
+            ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${minPrice > 0 ? `<span class="mini-tag min-tag">${esc(t("minPriceBadge"))} ₹${minPrice}</span>` : ""}
+            ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
+          </div>
+        </div>
+        <div class="item-foot">
+          <div class="item-price">₹${Number(it.price).toFixed(2)}<span style="font-size:0.75rem;font-weight:600;color:var(--md-on-surface-variant);">/${esc(it.unit || "pcs")}</span></div>
+          ${stockBadgeHTML(it)}
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+function renderAdminStoreDetails() {
+  const box = document.getElementById("admin-store-details-box");
+  const p = state.admin.profile || {};
+  const c = state.admin.invoiceConfig || {};
+  const preset = getPreset(p.shopType);
+  const groups = state.admin.taxonomy?.groups || {};
+  const lang = getLang();
+
+  box.innerHTML = `
+    <div class="admin-detail-grid" style="margin-bottom:16px;">
+      <div class="admin-detail-tile"><div class="label">${esc(t("invShopName"))}</div><div class="val">${esc(c.shopName || p.shopName || "-")}</div></div>
+      <div class="admin-detail-tile"><div class="label">${esc(t("selectShopType"))}</div><div class="val">${esc(preset.name[lang])}</div></div>
+      <div class="admin-detail-tile"><div class="label">${esc(t("invPhone"))}</div><div class="val">${esc(c.phone || "—")}</div></div>
+      <div class="admin-detail-tile"><div class="label">${esc(t("invUpi"))}</div><div class="val">${esc(c.upiId || "—")}</div></div>
+      <div class="admin-detail-tile"><div class="label">${esc(t("invGstin"))}</div><div class="val">${esc(c.gstin || "—")}</div></div>
+      <div class="admin-detail-tile"><div class="label">${esc(t("invAddress"))}</div><div class="val">${esc(c.address || "—")}</div></div>
+    </div>
+    <h4 style="font-size:0.95rem;font-weight:800;margin-bottom:8px;">${esc(t("groupsManagerTitle"))}</h4>
+    <div class="item-tags">
+      ${Object.entries(groups)
+        .map(([g, subs]) => `<span class="mini-tag"><strong>${esc(g)}</strong>: ${esc((subs || []).join(", ") || "—")}</span>`)
+        .join("")}
+    </div>
+  `;
+}
+
+function switchAdminSubtab(tab) {
+  state.admin.subtab = tab;
+  document.querySelectorAll(".admin-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === tab));
+  document.getElementById("admin-sub-bills").classList.toggle("hidden", tab !== "bills");
+  document.getElementById("admin-sub-inventory").classList.toggle("hidden", tab !== "inventory");
+  document.getElementById("admin-sub-details").classList.toggle("hidden", tab !== "details");
+}
+
+function closeAdminStoreInspector() {
+  state.admin.selectedUid = null;
+  document.getElementById("admin-store-inspector").classList.add("hidden");
+  document.getElementById("admin-shops-list-wrap").classList.remove("hidden");
 }
 
 // ---------- EVENT LISTENERS & BOOTSTRAP ----------
@@ -1659,7 +2044,7 @@ function wireEvents() {
     btn.disabled = true;
     try {
       const shopName = document.getElementById("google-shop-name").value.trim();
-      await seedNewStore(user.uid, shopName, state.googleSelectedPreset);
+      await seedNewStore(user.uid, shopName, state.googleSelectedPreset, user);
       state.pendingGoogleUser = null;
       await attachStoreListenersAndEnter(user);
     } catch (err) {
@@ -1698,6 +2083,12 @@ function wireEvents() {
     ["item-modal", "restock-modal", "invoice-modal", "google-setup-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
+    state.admin.shops = [];
+    state.admin.selectedUid = null;
+    state.admin.items = [];
+    state.admin.sales = [];
+    closeAdminStoreInspector();
+    document.getElementById("nav-admin-btn").classList.add("hidden");
     switchView("home");
   }
 
@@ -1961,6 +2352,9 @@ function wireEvents() {
     try {
       const cfg = readInvoiceForm();
       await setDoc(doc(db, `stores/${state.user.uid}/meta/invoiceConfig`), cfg, { merge: true });
+      if (cfg.shopName) {
+        syncStoreDirectoryDoc(state.user.uid, { shopName: cfg.shopName });
+      }
       document.getElementById("inv-disc-presets").value = cfg.discountPresets.join(", ");
       showToast(t("toastInvoiceSaved"));
     } catch (err) {
@@ -1980,16 +2374,78 @@ function wireEvents() {
   });
   document.getElementById("modal-whatsapp-btn").addEventListener("click", (e) => {
     if (state.activeInvoiceSale) {
-      shareInvoiceWhatsApp(state.activeInvoiceSale, state.invoiceConfig, showToast, e.currentTarget);
+      shareInvoiceWhatsApp(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig, showToast, e.currentTarget);
     }
   });
   document.getElementById("modal-download-pdf-btn").addEventListener("click", (e) => {
     if (state.activeInvoiceSale) {
-      downloadInvoicePDF(state.activeInvoiceSale, state.invoiceConfig, showToast, e.currentTarget);
+      downloadInvoicePDF(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig, showToast, e.currentTarget);
     }
   });
   document.getElementById("modal-print-btn").addEventListener("click", () => {
-    if (state.activeInvoiceSale) printInvoice(state.activeInvoiceSale, state.invoiceConfig);
+    if (state.activeInvoiceSale) printInvoice(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig);
+  });
+
+  // Superadmin Portal Events
+  document.getElementById("admin-refresh-btn").addEventListener("click", loadAdminShopsDirectory);
+  document.getElementById("admin-shop-search").addEventListener("input", (e) => {
+    state.admin.search = e.target.value;
+    renderAdminShopsGrid();
+  });
+  document.getElementById("admin-open-uid-btn").addEventListener("click", () => {
+    const uidVal = document.getElementById("admin-manual-uid").value.trim();
+    if (uidVal) openAdminStoreInspector(uidVal);
+  });
+  document.getElementById("admin-back-btn").addEventListener("click", closeAdminStoreInspector);
+  document.getElementById("admin-date-picker").addEventListener("change", (e) => {
+    if (e.target.value) loadAdminStoreDay(e.target.value);
+  });
+  document.getElementById("admin-download-report-btn").addEventListener("click", (e) => {
+    if (!state.admin.selectedUid) return;
+    const lowStockItems = state.admin.items.filter((it) => Number(it.stock) <= Number(it.minStock ?? 5));
+    downloadDailyReportPDF(
+      {
+        date: state.admin.date,
+        dailyReport: state.admin.dailyReport,
+        sales: state.admin.sales,
+        lowStockItems
+      },
+      state.admin.invoiceConfig,
+      showToast,
+      e.currentTarget
+    );
+  });
+  document.querySelectorAll(".admin-subtab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchAdminSubtab(btn.dataset.subtab));
+  });
+  document.getElementById("admin-inv-search").addEventListener("input", (e) => {
+    state.admin.invSearch = e.target.value;
+    renderAdminStoreInventory();
+  });
+  document.getElementById("admin-export-inv-csv-btn").addEventListener("click", () => {
+    if (!state.admin.selectedUid) return;
+    const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
+    const rows = [
+      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
+      ...state.admin.items.map((i) => [
+        i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.minPrice || 0,
+        i.autoDiscountType || "none", i.autoDiscountVal || 0, i.unit, i.stock, i.minStock
+      ])
+    ];
+    downloadCSV(buildStampedFilename(shopName, "Inventory", "csv"), rows);
+  });
+  document.getElementById("admin-export-sales-csv-btn").addEventListener("click", () => {
+    if (!state.admin.selectedUid) return;
+    const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
+    const rows = [
+      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "Items"],
+      ...state.admin.sales.map((s) => [
+        s.invoiceNo, s.date, s.displayTime, s.customerName || "", s.customerPhone || "",
+        s.paymentMode, s.subtotal ?? s.total, s.totalDiscount ?? 0, s.total,
+        (s.items || []).map((x) => `${x.name} x${x.qty} (MRP:${x.mrp ?? x.price})`).join(" | ")
+      ])
+    ];
+    downloadCSV(buildStampedFilename(shopName, `Sales-${state.admin.date}`, "csv"), rows);
   });
 }
 

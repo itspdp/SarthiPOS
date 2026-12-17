@@ -1,9 +1,21 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Each shop owner can only read and write inside their own store UID
+    // Replace with the ONE Superadmin User UID from Firebase Console -> Authentication -> Users
+    function isSuperAdmin() {
+      return request.auth != null && request.auth.uid == "PASTE_SUPERADMIN_UID_HERE";
+    }
+
+    // Store directory document (allows Superadmin to list all registered shops)
+    match /stores/{userId} {
+      allow read: if isSuperAdmin() || (request.auth != null && request.auth.uid == userId);
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // All store subcollections (meta, items, sales, dailyReports)
     match /stores/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if isSuperAdmin() || (request.auth != null && request.auth.uid == userId);
+      allow write: if request.auth != null && request.auth.uid == userId;
     }
   }
 }

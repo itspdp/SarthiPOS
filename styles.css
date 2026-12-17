@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v4) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v5) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -1515,4 +1515,87 @@ input:focus, select:focus, textarea:focus {
     padding: 0 !important;
     background: #ffffff !important;
   }
+}
+
+
+/* Superadmin Portal */
+.admin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.admin-uid-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.admin-uid-row input {
+  flex: 1;
+  min-width: 190px;
+}
+
+.shops-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.shop-card {
+  background: var(--md-surface-card);
+  border: 1.5px solid var(--md-outline-variant);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.2s var(--spring), border-color 0.2s;
+}
+
+.shop-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--md-primary);
+}
+
+.admin-subtabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.admin-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 10px;
+}
+
+.admin-detail-tile {
+  background: var(--md-surface-low);
+  border-radius: 14px;
+  padding: 12px;
+}
+
+.admin-detail-tile .label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+  margin-bottom: 4px;
+}
+
+.admin-detail-tile .val {
+  font-size: 0.92rem;
+  font-weight: 800;
+  word-break: break-word;
 }

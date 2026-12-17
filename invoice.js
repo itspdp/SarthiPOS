@@ -1,6 +1,26 @@
 import { t, getLang } from "./i18n.js";
 
 const FONT_STACK = "'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif";
+const DEVA_TEST_RE = /[\u0900-\u097F\uA8E0-\uA8FF]/;
+const DEVA_SPLIT_RE = /([\u0900-\u097F\uA8E0-\uA8FF]+)/g;
+
+// TrueType (.ttf) static fonts from official Noto Fonts repo via jsDelivr (CORS-enabled, OFL-1.1).
+// NotoSans provides crisp vector Latin + numerals + native ₹ (U+20B9).
+// NotoSansDevanagari provides full OpenType GSUB/GPOS shaping for Hindi matras & conjuncts.
+const FONT_URLS = {
+  "NotoSans-Regular.ttf":
+    "https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf",
+  "NotoSans-Bold.ttf":
+    "https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSans/hinted/ttf/NotoSans-Bold.ttf",
+  "NotoSansDevanagari-Regular.ttf":
+    "https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSansDevanagari/hinted/ttf/NotoSansDevanagari-Regular.ttf",
+  "NotoSansDevanagari-Bold.ttf":
+    "https://cdn.jsdelivr.net/gh/notofonts/notofonts.github.io/fonts/NotoSansDevanagari/hinted/ttf/NotoSansDevanagari-Bold.ttf"
+};
+
+// In-memory cache so fonts are fetched at most once per browser session
+const fontVfsCache = {};
+const fontFetchPromises = {};
 
 function esc(str) {
   return String(str ?? "")
@@ -15,6 +35,213 @@ function num(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function fetchFontBase64(filename) {
+  if (fontVfsCache[filename]) return fontVfsCache[filename];
+  if (fontFetchPromises[filename]) return fontFetchPromises[filename];
+
+  const url = FONT_URLS[filename];
+  if (!url) return null;
+
+  fontFetchPromises[filename] = (async () => {
+    try {
+      const res = await fetch(url, { mode: "cors", cache: "force-cache" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 1000) throw new Error("Invalid font payload");
+      const b64 = arrayBufferToBase64(buf);
+      fontVfsCache[filename] = b64;
+      return b64;
+    } catch (err) {
+      console.warn(`Could not load PDF font ${filename}:`, err?.message || err);
+      delete fontFetchPromises[filename];
+      return null;
+    }
+  })();
+
+  return fontFetchPromises[filename];
+}
+
+// Inline vector <svg> glyph path for ₹ (U+20B9) — used automatically if offline/CDN blocks NotoSans TTF
+function buildRupeeSvg(color = "#111827") {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 16" width="12" height="16"><path fill="${color}" d="M1.2 1.8h9.6v1.45H7.65c.45.5.78 1.12.92 1.85h2.23v1.4H8.6c-.28 1.98-1.8 3.25-4.3 3.45l4.95 4.75H6.8L1.6 9.6V8.3h1.65c1.85 0 3.05-.65 3.35-1.8H1.2V5.1h5.35c-.35-.95-1.35-1.5-2.9-1.5H1.2V1.8z"/></svg>`;
+}
+
+async function preparePdfFontContext(needsDevanagari) {
+  const customVfs = {};
+  const customFonts = {};
+
+  const jobs = [
+    fetchFontBase64("NotoSans-Regular.ttf"),
+    fetchFontBase64("NotoSans-Bold.ttf"),
+    needsDevanagari ? fetchFontBase64("NotoSansDevanagari-Regular.ttf") : Promise.resolve(null),
+    needsDevanagari ? fetchFontBase64("NotoSansDevanagari-Bold.ttf") : Promise.resolve(null)
+  ];
+
+  const [latinReg, latinBold, devaReg, devaBold] = await Promise.all(jobs);
+
+  const hasNotoLatin = Boolean(latinReg);
+  if (hasNotoLatin) {
+    customVfs["NotoSans-Regular.ttf"] = latinReg;
+    customVfs["NotoSans-Bold.ttf"] = latinBold || latinReg;
+    customFonts.NotoSans = {
+      normal: "NotoSans-Regular.ttf",
+      bold: "NotoSans-Bold.ttf",
+      italics: "NotoSans-Regular.ttf",
+      bolditalics: "NotoSans-Bold.ttf"
+    };
+  }
+
+  const hasNotoDeva = Boolean(devaReg);
+  if (hasNotoDeva) {
+    customVfs["NotoSansDevanagari-Regular.ttf"] = devaReg;
+    customVfs["NotoSansDevanagari-Bold.ttf"] = devaBold || devaReg;
+    customFonts.NotoDeva = {
+      normal: "NotoSansDevanagari-Regular.ttf",
+      bold: "NotoSansDevanagari-Bold.ttf",
+      italics: "NotoSansDevanagari-Regular.ttf",
+      bolditalics: "NotoSansDevanagari-Bold.ttf"
+    };
+  }
+
+  return {
+    customVfs,
+    customFonts,
+    latinFont: hasNotoLatin ? "NotoSans" : "Roboto",
+    devaFont: hasNotoDeva ? "NotoDeva" : hasNotoLatin ? "NotoSans" : "Roboto",
+    hasNativeRupee: hasNotoLatin || hasNotoDeva,
+    hasDevaFont: hasNotoDeva
+  };
+}
+
+// Splits mixed English + Devanagari + ₹ strings into styled multi-font text runs
+// so both scripts & ₹ render natively as crisp vector glyphs on the same line.
+function richText(str, styleProps = {}, fontCtx) {
+  const raw = String(str ?? "");
+  if (!raw) return { text: "", ...styleProps };
+
+  const safeRaw = fontCtx.hasNativeRupee ? raw : raw.replace(/₹/g, "Rs. ");
+
+  if (!DEVA_TEST_RE.test(safeRaw) || !fontCtx.hasDevaFont) {
+    return { text: safeRaw, font: fontCtx.latinFont, ...styleProps };
+  }
+
+  const parts = safeRaw.split(DEVA_SPLIT_RE).filter(Boolean);
+  if (parts.length === 1 && DEVA_TEST_RE.test(parts[0])) {
+    return { text: parts[0], font: fontCtx.devaFont, ...styleProps };
+  }
+
+  const runs = parts.map((part) => ({
+    text: part,
+    font: DEVA_TEST_RE.test(part) ? fontCtx.devaFont : fontCtx.latinFont
+  }));
+
+  return { text: runs, ...styleProps };
+}
+
+// Renders a crisp vector currency amount:
+// - Primary: native embedded Unicode ₹ (U+20B9) from NotoSans TTF
+// - Offline fallback: inline vector <svg> path for ₹ beside the numeric amount
+function moneyCell(amount, opts = {}, fontCtx) {
+  const {
+    prefix = "",
+    bold = false,
+    fontSize = 8.5,
+    color = "#111827",
+    alignment = "right",
+    margin = [0, 0, 0, 0]
+  } = opts;
+
+  const formattedNum = num(amount).toFixed(2);
+
+  if (fontCtx.hasNativeRupee) {
+    return {
+      text: `${prefix}₹${formattedNum}`,
+      font: fontCtx.latinFont,
+      bold,
+      fontSize,
+      color,
+      alignment,
+      margin
+    };
+  }
+
+  // Inline vector <svg> ₹ fallback (zero rasterization, sharp at any zoom)
+  const svgW = Math.max(5.2, fontSize * 0.62);
+  const svgH = Math.max(6.8, fontSize * 0.84);
+  const cols = [];
+  if (alignment === "right" || alignment === "center") cols.push({ text: "", width: "*" });
+  if (prefix) {
+    cols.push({ text: prefix, width: "auto", font: fontCtx.latinFont, bold, fontSize, color });
+  }
+  cols.push({ svg: buildRupeeSvg(color), width: svgW, height: svgH, margin: [0, fontSize * 0.12, 1.2, 0] });
+  cols.push({ text: formattedNum, width: "auto", font: fontCtx.latinFont, bold, fontSize, color });
+  if (alignment === "center") cols.push({ text: "", width: "*" });
+
+  return { columns: cols, columnGap: 0, margin };
+}
+
+function getPdfBlob(docDefinition, fontCtx) {
+  return new Promise((resolve, reject) => {
+    try {
+      const pm = window.pdfMake;
+      let pdfDoc;
+      if (typeof pm.addVirtualFileSystem === "function" && typeof pm.addFonts === "function") {
+        // pdfmake 0.2.15+ (preserves bundled Roboto VFS while merging NotoSans + NotoDeva)
+        if (Object.keys(fontCtx.customVfs).length) {
+          pm.addVirtualFileSystem(fontCtx.customVfs);
+        }
+        if (Object.keys(fontCtx.customFonts).length) {
+          pm.addFonts(fontCtx.customFonts);
+        }
+        pdfDoc = pm.createPdf(docDefinition);
+      } else {
+        const mergedFonts = {
+          Roboto: {
+            normal: "Roboto-Regular.ttf",
+            bold: "Roboto-Medium.ttf",
+            italics: "Roboto-Italic.ttf",
+            bolditalics: "Roboto-MediumItalic.ttf"
+          },
+          ...fontCtx.customFonts
+        };
+        const mergedVfs = { ...(pm.vfs || {}), ...fontCtx.customVfs };
+        pdfDoc = pm.createPdf(docDefinition, null, mergedFonts, mergedVfs);
+      }
+      let settled = false;
+      const done = (blob) => {
+        if (!settled) {
+          settled = true;
+          resolve(blob);
+        }
+      };
+      const maybePromise = pdfDoc.getBlob(done);
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(done, (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+// =========================================================
+// SHARED CONFIG & FILENAME HELPERS
+// =========================================================
 export function parseDiscountPresets(raw) {
   if (Array.isArray(raw)) {
     const arr = raw
@@ -279,72 +506,30 @@ export function buildInvoiceHTML(sale, config) {
 }
 
 // =========================================================
-// CANVAS 2D PRIMITIVES (Zero DOM / Zero Viewport Cropping / ~60-130 KB PDFs)
+// PURE-TEXT VECTOR INVOICE PDF (pdfmake — A5 Portrait)
+// Embedded NotoSans (₹ + Latin) & NotoSansDevanagari (Hindi OpenType Shaping)
+// + Inline Vector SVG ₹ Fallback if offline. Zero images, zero cropping!
 // =========================================================
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
+function saleHasDevanagari(sale, cfg) {
+  const langIsHi = getLang() === "hi";
+  if (langIsHi) return true;
+  const fields = [
+    cfg.shopName,
+    cfg.tagline,
+    cfg.address,
+    cfg.footerNote,
+    sale.customerName,
+    sale.invoiceNo,
+    ...(sale.items || []).map((i) => `${i.name || ""} ${i.sizeTag || ""} ${i.unit || ""}`)
+  ];
+  return fields.some((f) => DEVA_TEST_RE.test(String(f || "")));
 }
 
-function wrapText(ctx, text, maxWidth) {
-  const raw = String(text ?? "").trim();
-  if (!raw) return [];
-  const paragraphs = raw.split(/\r?\n/);
-  const lines = [];
-
-  for (const para of paragraphs) {
-    const words = para.split(/\s+/);
-    let current = "";
-    for (const word of words) {
-      const test = current ? `${current} ${word}` : word;
-      if (ctx.measureText(test).width <= maxWidth) {
-        current = test;
-      } else {
-        if (current) lines.push(current);
-        if (ctx.measureText(word).width <= maxWidth) {
-          current = word;
-        } else {
-          // Break very long unbroken strings (e.g. long UPI/GST/SKU)
-          let chunk = "";
-          for (const ch of word) {
-            if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
-              lines.push(chunk);
-              chunk = ch;
-            } else {
-              chunk += ch;
-            }
-          }
-          current = chunk;
-        }
-      }
-    }
-    if (current) lines.push(current);
+export async function generateInvoicePDF(sale, config) {
+  if (!window.pdfMake?.createPdf) {
+    throw new Error("PDF_LIB_MISSING");
   }
-  return lines;
-}
 
-function fitSingleLine(ctx, text, maxWidth) {
-  const s = String(text ?? "");
-  if (ctx.measureText(s).width <= maxWidth) return s;
-  let out = s;
-  while (out.length > 1 && ctx.measureText(out + "…").width > maxWidth) {
-    out = out.slice(0, -1);
-  }
-  return out + "…";
-}
-
-function renderInvoiceCanvas(sale, config, widthPx = 920) {
-  const meta = resolveSaleMeta(sale, config);
   const {
     cfg,
     tg,
@@ -356,423 +541,298 @@ function renderInvoiceCanvas(sale, config, widthPx = 920) {
     netTotal,
     showDiscountUI,
     hasItemDiscounts
-  } = meta;
+  } = resolveSaleMeta(sale, config);
 
-  const pad = 42;
-  const innerW = widthPx - pad * 2;
-  const left = pad;
-  const right = widthPx - pad;
+  const fontCtx = await preparePdfFontContext(saleHasDevanagari(sale, cfg));
+  const useHiLabels = getLang() === "hi" && fontCtx.hasDevaFont;
+  const lbl = (en, hiKey) => (useHiLabels ? t(hiKey) : en);
 
   const dateStr = sale.displayTime || sale.date || new Date().toLocaleDateString("en-IN");
-  const showPhone = Boolean(tg.phone && cfg.phone);
-  const showGstin = Boolean(tg.gstin && cfg.gstin);
-  const contactLine = [
-    showPhone ? `Ph: ${cfg.phone}` : "",
-    showGstin ? `GSTIN: ${cfg.gstin}` : ""
-  ].filter(Boolean).join("   |   ");
+  const invNo = sale.invoiceNo || "INV-1001";
 
+  const content = [];
+
+  // --- 1. Shop Header ---
+  content.push(
+    richText(cfg.shopName || "SarthiPOS Store", { fontSize: 15, bold: true, color: "#111827", alignment: "center", margin: [0, 0, 0, 2] }, fontCtx)
+  );
+
+  if (tg.tagline && cfg.tagline) {
+    content.push(
+      richText(cfg.tagline, { fontSize: 8.5, color: "#4b5563", alignment: "center", margin: [0, 0, 0, 2] }, fontCtx)
+    );
+  }
+  if (tg.address && cfg.address) {
+    content.push(
+      richText(cfg.address, { fontSize: 8.5, color: "#374151", alignment: "center", margin: [0, 0, 0, 2] }, fontCtx)
+    );
+  }
+
+  const contactParts = [];
+  if (tg.phone && cfg.phone) contactParts.push(`Ph: ${cfg.phone}`);
+  if (tg.gstin && cfg.gstin) contactParts.push(`GSTIN: ${cfg.gstin}`);
+  if (contactParts.length) {
+    content.push(
+      richText(contactParts.join("  |  "), { fontSize: 8.2, color: "#374151", alignment: "center", margin: [0, 0, 0, 4] }, fontCtx)
+    );
+  }
+
+  // Dashed vector divider
+  content.push({
+    canvas: [{ type: "line", x1: 0, y1: 0, x2: 363, y2: 0, lineWidth: 0.8, dash: { length: 4, space: 3 }, lineColor: "#cbd5e1" }],
+    margin: [0, 4, 0, 8]
+  });
+
+  // --- 2. Bill Meta ---
+  content.push({
+    columns: [
+      richText(`${lbl("Bill No.", "invBillNo")}: ${invNo}`, { fontSize: 8.8, bold: true, color: "#1f2937", width: "*" }, fontCtx),
+      richText(`${lbl("Date", "invDate")}: ${dateStr}`, { fontSize: 8.8, bold: true, color: "#1f2937", alignment: "right", width: "auto" }, fontCtx)
+    ],
+    margin: [0, 0, 0, 6]
+  });
+
+  // --- 3. Customer Box ---
+  if (tg.customer && (sale.customerName || sale.customerPhone)) {
+    const custText = `${lbl("Customer", "invCustomer")}: ${sale.customerName || "Walk-in"}${
+      sale.customerPhone ? `  •  ${sale.customerPhone}` : ""
+    }`;
+    content.push({
+      table: {
+        widths: ["*"],
+        body: [[richText(custText, { fontSize: 8.4, color: "#1f2937" }, fontCtx)]]
+      },
+      layout: {
+        fillColor: () => "#f8fafc",
+        hLineWidth: () => 0,
+        vLineWidth: () => 0,
+        paddingLeft: () => 7,
+        paddingRight: () => 7,
+        paddingTop: () => 5,
+        paddingBottom: () => 5
+      },
+      margin: [0, 0, 0, 8]
+    });
+  }
+
+  // --- 4. Items Table (Repeating Header on Multi-Page, Auto-Wrap, Zero Crop) ---
+  const tableHeader = [
+    richText(lbl("Item", "invItemCol"), { fontSize: 8.2, bold: true, color: "#334155" }, fontCtx),
+    richText(lbl("Qty", "invQtyCol"), { fontSize: 8.2, bold: true, color: "#334155", alignment: "center" }, fontCtx),
+    richText(
+      showDiscountUI ? lbl("MRP", "invMrpCol") : lbl("Rate", "invRateCol"),
+      { fontSize: 8.2, bold: true, color: "#334155", alignment: "right" },
+      fontCtx
+    )
+  ];
+  if (hasItemDiscounts) {
+    tableHeader.push(richText(lbl("Disc.", "invDiscCol"), { fontSize: 8.2, bold: true, color: "#334155", alignment: "right" }, fontCtx));
+  }
+  tableHeader.push(richText(lbl("Amount", "invAmtCol"), { fontSize: 8.2, bold: true, color: "#334155", alignment: "right" }, fontCtx));
+
+  const tableBody = [tableHeader];
+
+  items.forEach((item, idx) => {
+    const mrp = num(item.mrp ?? item.price);
+    const qty = num(item.qty);
+    const lineDisc = !sale.overrideItemDiscounts ? num(item.discountAmount ?? 0) : 0;
+    const lineNet = num(item.lineTotal ?? Math.max(0, mrp * qty - lineDisc));
+    const itemNameStr = `${idx + 1}. ${item.name}${item.sizeTag ? ` (${item.sizeTag})` : ""}`;
+
+    const row = [
+      richText(itemNameStr, { fontSize: 8.4, color: "#111827" }, fontCtx),
+      richText(`${qty} ${item.unit || "pcs"}`, { fontSize: 8.2, color: "#374151", alignment: "center" }, fontCtx),
+      moneyCell(mrp, { fontSize: 8.2, color: "#374151", alignment: "right" }, fontCtx)
+    ];
+
+    if (hasItemDiscounts) {
+      if (lineDisc > 0.005) {
+        const hasPct = item.discountType === "percent" && num(item.discountVal) > 0;
+        const discStack = [moneyCell(lineDisc, { prefix: "-", bold: true, fontSize: 8.1, color: "#047857", alignment: "right" }, fontCtx)];
+        if (hasPct) {
+          discStack.push({ text: `(${num(item.discountVal)}%)`, font: fontCtx.latinFont, fontSize: 7, color: "#059669", alignment: "right" });
+        }
+        row.push({ stack: discStack });
+      } else {
+        row.push({ text: "—", font: fontCtx.latinFont, fontSize: 8.2, color: "#9ca3af", alignment: "right" });
+      }
+    }
+
+    row.push(moneyCell(lineNet, { bold: true, fontSize: 8.4, color: "#111827", alignment: "right" }, fontCtx));
+    tableBody.push(row);
+  });
+
+  const colWidths = hasItemDiscounts ? ["*", "auto", "auto", "auto", "auto"] : ["*", "auto", "auto", "auto"];
+
+  content.push({
+    table: {
+      headerRows: 1,
+      widths: colWidths,
+      body: tableBody
+    },
+    layout: {
+      fillColor: (rowIndex) => (rowIndex === 0 ? "#f1f5f9" : null),
+      hLineWidth: (i) => (i === 0 ? 0 : 0.5),
+      vLineWidth: () => 0,
+      hLineColor: () => "#e5e7eb",
+      paddingLeft: () => 4,
+      paddingRight: () => 4,
+      paddingTop: () => 5,
+      paddingBottom: () => 5
+    },
+    margin: [0, 0, 0, 8]
+  });
+
+  // --- 5. Discount Summary Box ---
   const billDiscTag =
     sale.billDiscountType === "percent" && num(sale.billDiscountVal) > 0
       ? ` (${num(sale.billDiscountVal)}%)`
       : "";
 
-  // Column x-anchors & widths
-  const cols = hasItemDiscounts
-    ? {
-        itemX: left + 10,
-        itemW: Math.floor(innerW * 0.40) - 14,
-        qtyCenter: left + Math.floor(innerW * 0.48),
-        mrpRight: left + Math.floor(innerW * 0.67),
-        discRight: left + Math.floor(innerW * 0.83),
-        amtRight: right - 10
-      }
-    : {
-        itemX: left + 10,
-        itemW: Math.floor(innerW * 0.50) - 14,
-        qtyCenter: left + Math.floor(innerW * 0.59),
-        mrpRight: left + Math.floor(innerW * 0.80),
-        discRight: 0,
-        amtRight: right - 10
-      };
-
-  // Helper runs twice: pass 1 measures exact height, pass 2 draws onto exact-sized canvas
-  function runPass(ctx, draw) {
-    let y = pad + 8;
-
-    // 1. Header (Shop Name, Tagline, Address, Contact)
-    ctx.font = `800 34px ${FONT_STACK}`;
-    const nameLines = wrapText(ctx, cfg.shopName || "SarthiPOS Store", innerW);
-    for (const ln of nameLines) {
-      if (draw) {
-        ctx.fillStyle = "#111827";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        ctx.fillText(ln, widthPx / 2, y);
-      }
-      y += 42;
+  if (showDiscountUI) {
+    const discRows = [
+      [
+        richText(lbl("Marked Price Total (MRP)", "invMarkedTotal"), { fontSize: 8.5, bold: true, color: "#374151" }, fontCtx),
+        moneyCell(markedSubtotal, { bold: true, fontSize: 8.5, color: "#374151", alignment: "right" }, fontCtx)
+      ]
+    ];
+    if (itemDiscountTotal > 0.005) {
+      discRows.push([
+        richText(lbl("Item Discount", "invItemDiscRow"), { fontSize: 8.5, bold: true, color: "#047857" }, fontCtx),
+        moneyCell(itemDiscountTotal, { prefix: "-", bold: true, fontSize: 8.5, color: "#047857", alignment: "right" }, fontCtx)
+      ]);
+    }
+    if (billDiscountAmount > 0.005) {
+      discRows.push([
+        richText(`${lbl("Bill Discount", "invBillDiscRow")}${billDiscTag}`, { fontSize: 8.5, bold: true, color: "#047857" }, fontCtx),
+        moneyCell(billDiscountAmount, { prefix: "-", bold: true, fontSize: 8.5, color: "#047857", alignment: "right" }, fontCtx)
+      ]);
     }
 
-    if (tg.tagline && cfg.tagline) {
-      ctx.font = `600 19px ${FONT_STACK}`;
-      for (const ln of wrapText(ctx, cfg.tagline, innerW)) {
-        if (draw) {
-          ctx.fillStyle = "#4b5563";
-          ctx.textAlign = "center";
-          ctx.fillText(ln, widthPx / 2, y);
-        }
-        y += 26;
-      }
-    }
-
-    if (tg.address && cfg.address) {
-      y += 4;
-      ctx.font = `500 19px ${FONT_STACK}`;
-      for (const ln of wrapText(ctx, cfg.address, innerW)) {
-        if (draw) {
-          ctx.fillStyle = "#374151";
-          ctx.textAlign = "center";
-          ctx.fillText(ln, widthPx / 2, y);
-        }
-        y += 26;
-      }
-    }
-
-    if (contactLine) {
-      y += 4;
-      ctx.font = `600 18px ${FONT_STACK}`;
-      for (const ln of wrapText(ctx, contactLine, innerW)) {
-        if (draw) {
-          ctx.fillStyle = "#374151";
-          ctx.textAlign = "center";
-          ctx.fillText(ln, widthPx / 2, y);
-        }
-        y += 25;
-      }
-    }
-
-    // Dashed header separator
-    y += 12;
-    if (draw) {
-      ctx.save();
-      ctx.strokeStyle = "#cbd5e1";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([8, 6]);
-      ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.stroke();
-      ctx.restore();
-    }
-    y += 20;
-
-    // 2. Bill No & Date row
-    ctx.font = `700 19px ${FONT_STACK}`;
-    if (draw) {
-      ctx.fillStyle = "#1f2937";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(`${t("invBillNo")}: ${sale.invoiceNo || "INV-1001"}`, left, y);
-      ctx.textAlign = "right";
-      ctx.fillText(`${t("invDate")}: ${dateStr}`, right, y);
-    }
-    y += 32;
-
-    // 3. Customer Banner
-    if (tg.customer && (sale.customerName || sale.customerPhone)) {
-      const custText = `${t("invCustomer")}: ${sale.customerName || "Walk-in"}${
-        sale.customerPhone ? `  •  ${sale.customerPhone}` : ""
-      }`;
-      ctx.font = `600 19px ${FONT_STACK}`;
-      const cLines = wrapText(ctx, custText, innerW - 28);
-      const boxH = cLines.length * 26 + 20;
-      if (draw) {
-        ctx.fillStyle = "#f3f4f6";
-        drawRoundedRect(ctx, left, y, innerW, boxH, 10);
-        ctx.fill();
-        ctx.fillStyle = "#1f2937";
-        ctx.textAlign = "left";
-        let cy = y + 11;
-        for (const ln of cLines) {
-          ctx.fillText(ln, left + 14, cy);
-          cy += 26;
-        }
-      }
-      y += boxH + 14;
-    } else {
-      y += 6;
-    }
-
-    // 4. Table Header Bar
-    const thH = 44;
-    if (draw) {
-      ctx.fillStyle = "#f1f5f9";
-      drawRoundedRect(ctx, left, y, innerW, thH, 8);
-      ctx.fill();
-      ctx.fillStyle = "#334155";
-      ctx.font = `800 18px ${FONT_STACK}`;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
-      ctx.fillText(t("invItemCol"), cols.itemX, y + thH / 2);
-      ctx.textAlign = "center";
-      ctx.fillText(t("invQtyCol"), cols.qtyCenter, y + thH / 2);
-      ctx.textAlign = "right";
-      ctx.fillText(showDiscountUI ? t("invMrpCol") : t("invRateCol"), cols.mrpRight, y + thH / 2);
-      if (hasItemDiscounts) {
-        ctx.fillText(t("invDiscCol"), cols.discRight, y + thH / 2);
-      }
-      ctx.fillText(t("invAmtCol"), cols.amtRight, y + thH / 2);
-      ctx.textBaseline = "top";
-    }
-    y += thH + 8;
-
-    // 5. Table Item Rows
-    for (let idx = 0; idx < items.length; idx++) {
-      const item = items[idx];
-      const mrp = num(item.mrp ?? item.price);
-      const qty = num(item.qty);
-      const lineDisc = !sale.overrideItemDiscounts ? num(item.discountAmount ?? 0) : 0;
-      const lineNet = num(item.lineTotal ?? Math.max(0, mrp * qty - lineDisc));
-      const fullName = `${idx + 1}. ${item.name}${item.sizeTag ? ` (${item.sizeTag})` : ""}`;
-
-      ctx.font = `600 19px ${FONT_STACK}`;
-      const nameWrapped = wrapText(ctx, fullName, cols.itemW);
-      const hasPctSub = hasItemDiscounts && lineDisc > 0.005 && item.discountType === "percent" && num(item.discountVal) > 0;
-      const rowLines = Math.max(nameWrapped.length, hasPctSub ? 2 : 1);
-      const rowH = rowLines * 25 + 16;
-
-      if (draw) {
-        ctx.textBaseline = "top";
-        ctx.fillStyle = "#111827";
-        ctx.font = `600 19px ${FONT_STACK}`;
-        ctx.textAlign = "left";
-        let ny = y + 8;
-        for (const ln of nameWrapped) {
-          ctx.fillText(ln, cols.itemX, ny);
-          ny += 25;
-        }
-
-        ctx.font = `500 18px ${FONT_STACK}`;
-        ctx.fillStyle = "#374151";
-        ctx.textAlign = "center";
-        ctx.fillText(`${qty} ${item.unit || "pcs"}`, cols.qtyCenter, y + 8);
-
-        ctx.textAlign = "right";
-        ctx.fillText(`₹${mrp.toFixed(2)}`, cols.mrpRight, y + 8);
-
-        if (hasItemDiscounts) {
-          if (lineDisc > 0.005) {
-            ctx.fillStyle = "#047857";
-            ctx.font = `700 18px ${FONT_STACK}`;
-            ctx.fillText(`-₹${lineDisc.toFixed(2)}`, cols.discRight, y + 8);
-            if (hasPctSub) {
-              ctx.font = `600 14px ${FONT_STACK}`;
-              ctx.fillText(`(${num(item.discountVal)}%)`, cols.discRight, y + 31);
-            }
-          } else {
-            ctx.fillStyle = "#9ca3af";
-            ctx.fillText("—", cols.discRight, y + 8);
-          }
-        }
-
-        ctx.fillStyle = "#111827";
-        ctx.font = `700 19px ${FONT_STACK}`;
-        ctx.fillText(`₹${lineNet.toFixed(2)}`, cols.amtRight, y + 8);
-
-        ctx.strokeStyle = "#e5e7eb";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(left, y + rowH);
-        ctx.lineTo(right, y + rowH);
-        ctx.stroke();
-      }
-      y += rowH;
-    }
-
-    y += 14;
-
-    // 6. Discount Summary Box (if discounts exist & toggle enabled)
-    if (showDiscountUI) {
-      const summaryRows = [
-        { label: t("invMarkedTotal"), val: `₹${markedSubtotal.toFixed(2)}`, color: "#374151" }
-      ];
-      if (itemDiscountTotal > 0.005) {
-        summaryRows.push({ label: t("invItemDiscRow"), val: `−₹${itemDiscountTotal.toFixed(2)}`, color: "#047857" });
-      }
-      if (billDiscountAmount > 0.005) {
-        summaryRows.push({
-          label: `${t("invBillDiscRow")}${billDiscTag}`,
-          val: `−₹${billDiscountAmount.toFixed(2)}`,
-          color: "#047857"
-        });
-      }
-      const boxH = summaryRows.length * 30 + 22;
-      if (draw) {
-        ctx.fillStyle = "#f8fafc";
-        drawRoundedRect(ctx, left, y, innerW, boxH, 12);
-        ctx.fill();
-        let sy = y + 13;
-        ctx.font = `700 19px ${FONT_STACK}`;
-        for (const r of summaryRows) {
-          ctx.fillStyle = r.color;
-          ctx.textAlign = "left";
-          ctx.fillText(r.label, left + 16, sy);
-          ctx.textAlign = "right";
-          ctx.fillText(r.val, right - 16, sy);
-          sy += 30;
-        }
-      }
-      y += boxH + 12;
-    }
-
-    // 7. Grand Total Bar
-    if (draw) {
-      ctx.strokeStyle = "#111827";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-      ctx.stroke();
-    }
-    y += 14;
-
-    if (draw) {
-      ctx.fillStyle = "#111827";
-      ctx.textBaseline = "top";
-      ctx.font = `800 24px ${FONT_STACK}`;
-      ctx.textAlign = "left";
-      ctx.fillText(t("invTotalLabel"), left, y + 4);
-      ctx.font = `800 30px ${FONT_STACK}`;
-      ctx.textAlign = "right";
-      ctx.fillText(`₹${netTotal.toFixed(2)}`, right, y);
-    }
-    y += 44;
-
-    // 8. You Saved Badge
-    if (showDiscountUI) {
-      const badgeH = 44;
-      if (draw) {
-        ctx.fillStyle = "#ecfdf5";
-        ctx.strokeStyle = "#6ee7b7";
-        ctx.lineWidth = 2;
-        drawRoundedRect(ctx, left, y, innerW, badgeH, 10);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = "#065f46";
-        ctx.font = `800 20px ${FONT_STACK}`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(`${t("invYouSaved")}: ₹${totalDiscount.toFixed(2)}`, widthPx / 2, y + badgeH / 2);
-        ctx.textBaseline = "top";
-      }
-      y += badgeH + 14;
-    }
-
-    // 9. Payment Mode & UPI ID
-    const showPay = Boolean(tg.payment);
-    const showUpi = Boolean(tg.upiId && cfg.upiId);
-    if (showPay || showUpi) {
-      ctx.font = `600 18px ${FONT_STACK}`;
-      if (draw) {
-        ctx.fillStyle = "#4b5563";
-        if (showPay) {
-          ctx.textAlign = "left";
-          ctx.fillText(`${t("invPaidVia")}: ${sale.paymentMode || "Cash"}`, left, y);
-        }
-        if (showUpi) {
-          ctx.textAlign = "right";
-          ctx.fillText(`${t("invPayUpi")}: ${cfg.upiId}`, right, y);
-        }
-      }
-      y += 30;
-    }
-
-    // 10. Footer Note
-    if (tg.footer && cfg.footerNote) {
-      y += 8;
-      if (draw) {
-        ctx.save();
-        ctx.strokeStyle = "#cbd5e1";
-        ctx.lineWidth = 2;
-        ctx.setLineDash([7, 5]);
-        ctx.beginPath();
-        ctx.moveTo(left, y);
-        ctx.lineTo(right, y);
-        ctx.stroke();
-        ctx.restore();
-      }
-      y += 16;
-      ctx.font = `600 18px ${FONT_STACK}`;
-      for (const ln of wrapText(ctx, cfg.footerNote, innerW)) {
-        if (draw) {
-          ctx.fillStyle = "#4b5563";
-          ctx.textAlign = "center";
-          ctx.fillText(ln, widthPx / 2, y);
-        }
-        y += 26;
-      }
-    }
-
-    y += pad - 6;
-    return Math.ceil(y);
+    content.push({
+      table: { widths: ["*", "auto"], body: discRows },
+      layout: {
+        fillColor: () => "#f8fafc",
+        hLineWidth: () => 0,
+        vLineWidth: () => 0,
+        paddingLeft: () => 7,
+        paddingRight: () => 7,
+        paddingTop: () => 3.5,
+        paddingBottom: () => 3.5
+      },
+      margin: [0, 0, 0, 6]
+    });
   }
 
-  // Pass 1: Measure exact height
-  const measureCanvas = document.createElement("canvas");
-  measureCanvas.width = widthPx;
-  measureCanvas.height = 100;
-  const mCtx = measureCanvas.getContext("2d");
-  const totalHeight = runPass(mCtx, false);
-
-  // Pass 2: Draw on crisp white canvas
-  const canvas = document.createElement("canvas");
-  canvas.width = widthPx;
-  canvas.height = totalHeight;
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, widthPx, totalHeight);
-
-  // Outer clean receipt border
-  ctx.strokeStyle = "#e2e8f0";
-  ctx.lineWidth = 2;
-  drawRoundedRect(ctx, 14, 14, widthPx - 28, totalHeight - 28, 20);
-  ctx.stroke();
-
-  runPass(ctx, true);
-  return canvas;
-}
-
-export async function generateInvoicePDF(sale, config) {
-  if (!window.jspdf?.jsPDF) {
-    throw new Error("PDF_LIB_MISSING");
-  }
-  if (document.fonts && document.fonts.ready) {
-    await document.fonts.ready;
-  }
-
-  const canvas = renderInvoiceCanvas(sale, config, 920);
-  // JPEG quality 0.78 keeps text razor-sharp while shrinking PDF from >3 MB down to ~50-110 KB!
-  const imgData = canvas.toDataURL("image/jpeg", 0.78);
-  const { jsPDF } = window.jspdf;
-
-  const pdfWidth = 148; // A5 portrait width (mm)
-  const margin = 6;
-  const contentWidth = pdfWidth - margin * 2;
-  const contentHeight = (canvas.height * contentWidth) / canvas.width;
-  const pdfHeight = Math.max(contentHeight + margin * 2, 110);
-
-  const pdfDoc = new jsPDF({
-    orientation: "portrait",
-    unit: "mm",
-    format: [pdfWidth, pdfHeight],
-    compress: true
+  // --- 6. Grand Total Bar ---
+  content.push({
+    table: {
+      widths: ["*", "auto"],
+      body: [[
+        richText(lbl("Total Payable", "invTotalLabel"), { fontSize: 11, bold: true, color: "#111827" }, fontCtx),
+        moneyCell(netTotal, { bold: true, fontSize: 12.5, color: "#111827", alignment: "right" }, fontCtx)
+      ]]
+    },
+    layout: {
+      hLineWidth: (i) => (i === 0 ? 1.4 : 0),
+      vLineWidth: () => 0,
+      hLineColor: () => "#111827",
+      paddingLeft: () => 0,
+      paddingRight: () => 0,
+      paddingTop: () => 6,
+      paddingBottom: () => 4
+    },
+    margin: [0, 2, 0, 6]
   });
 
-  pdfDoc.addImage(imgData, "JPEG", margin, margin, contentWidth, contentHeight, undefined, "MEDIUM");
+  // --- 7. You Saved Highlight ---
+  if (showDiscountUI) {
+    const savedNode = fontCtx.hasNativeRupee
+      ? richText(`${lbl("You Saved", "invYouSaved")}: ₹${totalDiscount.toFixed(2)}`, { fontSize: 9.2, bold: true, color: "#065f46", alignment: "center" }, fontCtx)
+      : {
+          columns: [
+            { text: "", width: "*" },
+            richText(`${lbl("You Saved", "invYouSaved")}: `, { fontSize: 9.2, bold: true, color: "#065f46", width: "auto" }, fontCtx),
+            { svg: buildRupeeSvg("#065f46"), width: 5.8, height: 7.8, margin: [0, 1.2, 1.2, 0] },
+            { text: totalDiscount.toFixed(2), font: fontCtx.latinFont, fontSize: 9.2, bold: true, color: "#065f46", width: "auto" },
+            { text: "", width: "*" }
+          ],
+          columnGap: 0
+        };
 
-  const shopName = config?.shopName || "SarthiPOS";
+    content.push({
+      table: { widths: ["*"], body: [[savedNode]] },
+      layout: {
+        fillColor: () => "#ecfdf5",
+        hLineWidth: () => 0.7,
+        vLineWidth: () => 0.7,
+        hLineColor: () => "#6ee7b7",
+        vLineColor: () => "#6ee7b7",
+        paddingLeft: () => 6,
+        paddingRight: () => 6,
+        paddingTop: () => 5,
+        paddingBottom: () => 5
+      },
+      margin: [0, 0, 0, 8]
+    });
+  }
+
+  // --- 8. Payment Mode & UPI ID ---
+  const showPay = Boolean(tg.payment);
+  const showUpi = Boolean(tg.upiId && cfg.upiId);
+  if (showPay || showUpi) {
+    content.push({
+      columns: [
+        showPay
+          ? richText(`${lbl("Paid via", "invPaidVia")}: ${sale.paymentMode || "Cash"}`, { fontSize: 8.3, color: "#4b5563", width: "*" }, fontCtx)
+          : { text: "", width: "*" },
+        showUpi
+          ? richText(`${lbl("UPI ID", "invPayUpi")}: ${cfg.upiId}`, { fontSize: 8.3, color: "#4b5563", alignment: "right", width: "auto" }, fontCtx)
+          : { text: "", width: "auto" }
+      ],
+      margin: [0, 2, 0, 6]
+    });
+  }
+
+  // --- 9. Footer Note ---
+  if (tg.footer && cfg.footerNote) {
+    content.push({
+      canvas: [{ type: "line", x1: 0, y1: 0, x2: 363, y2: 0, lineWidth: 0.7, dash: { length: 3, space: 3 }, lineColor: "#cbd5e1" }],
+      margin: [0, 4, 0, 6]
+    });
+    content.push(
+      richText(cfg.footerNote, { fontSize: 8.3, color: "#4b5563", alignment: "center" }, fontCtx)
+    );
+  }
+
+  const docDefinition = {
+    pageSize: "A5",
+    pageOrientation: "portrait",
+    pageMargins: [28, 26, 28, 28],
+    info: {
+      title: `${cfg.shopName || "SarthiPOS"} - ${invNo}`,
+      author: "SarthiPOS"
+    },
+    defaultStyle: {
+      font: fontCtx.latinFont,
+      fontSize: 8.5,
+      color: "#111827"
+    },
+    footer: (currentPage, pageCount) => ({
+      columns: [
+        { text: "Generated by SarthiPOS", font: fontCtx.latinFont, fontSize: 7.2, color: "#94a3b8" },
+        pageCount > 1
+          ? { text: `Page ${currentPage} / ${pageCount}`, font: fontCtx.latinFont, fontSize: 7.2, color: "#94a3b8", alignment: "right" }
+          : { text: "" }
+      ],
+      margin: [28, 6, 28, 0]
+    }),
+    content
+  };
+
+  const blob = await getPdfBlob(docDefinition, fontCtx);
   const stampDate = sale.createdAtMs ? new Date(sale.createdAtMs) : new Date();
-  const filename = buildStampedFilename(shopName, sale.invoiceNo || "Bill", "pdf", stampDate);
-  const blob = pdfDoc.output("blob");
+  const filename = buildStampedFilename(cfg.shopName || "SarthiPOS", invNo, "pdf", stampDate);
   const file = new File([blob], filename, { type: "application/pdf" });
 
   return { blob, file, filename };
@@ -852,89 +912,31 @@ export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn =
 }
 
 // =========================================================
-// COMPACT MULTI-PAGE DAILY REPORT PDF (A4, ~65-140 KB/page)
+// PURE-TEXT VECTOR DAILY REPORT PDF (pdfmake — A4 Portrait)
+// Crisp vector ₹ + Full Hindi Devanagari + Auto Multi-Page Tables
 // =========================================================
 export async function downloadDailyReportPDF(reportData, config, showToast, triggerBtn = null) {
   if (triggerBtn) triggerBtn.disabled = true;
   try {
-    if (!window.jspdf?.jsPDF) {
+    if (!window.pdfMake?.createPdf) {
       throw new Error("PDF_LIB_MISSING");
-    }
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
     }
 
     const defaults = getDefaultInvoiceConfig();
     const cfg = { ...defaults, ...config };
     const { date, dailyReport, sales = [], lowStockItems = [] } = reportData;
 
-    const W = 1000;
-    const H = 1414; // Exact A4 aspect ratio (210:297)
-    const pad = 44;
-    const innerW = W - pad * 2;
-    const left = pad;
-    const right = W - pad;
-    const footerY = H - 36;
-    const maxContentY = H - 64;
+    const needsDeva =
+      getLang() === "hi" ||
+      DEVA_TEST_RE.test(cfg.shopName || "") ||
+      DEVA_TEST_RE.test(cfg.address || "") ||
+      sales.some((s) => DEVA_TEST_RE.test(s.customerName || "")) ||
+      lowStockItems.some((i) => DEVA_TEST_RE.test(`${i.name || ""} ${i.group || ""} ${i.subgroup || ""}`));
 
-    const pages = [];
-    let canvas = null;
-    let ctx = null;
-    let y = pad;
+    const fontCtx = await preparePdfFontContext(needsDeva);
+    const useHiLabels = getLang() === "hi" && fontCtx.hasDevaFont;
+    const lbl = (en, hiKey) => (useHiLabels ? t(hiKey) : en);
 
-    function newPage() {
-      canvas = document.createElement("canvas");
-      canvas.width = W;
-      canvas.height = H;
-      ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, W, H);
-      pages.push(canvas);
-      y = pad;
-    }
-
-    function ensureSpace(neededH, onBreak = null) {
-      if (y + neededH > maxContentY) {
-        newPage();
-        if (onBreak) onBreak();
-      }
-    }
-
-    newPage();
-
-    // --- Header ---
-    ctx.textBaseline = "top";
-    ctx.fillStyle = "#111827";
-    ctx.font = `800 30px ${FONT_STACK}`;
-    ctx.textAlign = "left";
-    ctx.fillText(fitSingleLine(ctx, cfg.shopName || "SarthiPOS Store", innerW * 0.65), left, y);
-
-    ctx.fillStyle = "#3b5ba9";
-    ctx.font = `800 22px ${FONT_STACK}`;
-    ctx.textAlign = "right";
-    ctx.fillText(t("dailyReportTitle"), right, y + 4);
-    y += 38;
-
-    ctx.fillStyle = "#4b5563";
-    ctx.font = `600 16px ${FONT_STACK}`;
-    ctx.textAlign = "left";
-    const subInfo = [cfg.address, cfg.phone ? `Ph: ${cfg.phone}` : ""].filter(Boolean).join("  •  ");
-    if (subInfo) ctx.fillText(fitSingleLine(ctx, subInfo, innerW * 0.65), left, y);
-
-    ctx.textAlign = "right";
-    const genStr = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
-    ctx.fillText(`${t("invDate")}: ${date}  •  ${t("reportGeneratedAt")}: ${genStr}`, right, y);
-    y += 30;
-
-    ctx.strokeStyle = "#cbd5e1";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(left, y);
-    ctx.lineTo(right, y);
-    ctx.stroke();
-    y += 18;
-
-    // --- 4 KPI Summary Cards ---
     const r = dailyReport || {};
     const rev = Math.max(0, num(r.revenue));
     const orders = Math.max(0, Math.round(num(r.orders)));
@@ -944,98 +946,115 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
     const units = Math.max(0, num(r.unitsSold));
     const totalDisc = sales.reduce((acc, s) => acc + num(s.totalDiscount), 0);
 
-    const kpis = [
-      { label: t("totalSales"), val: `₹${rev.toFixed(2)}`, sub: `${units} ${t("unitsWord")}`, bg: "#eff4ff", fg: "#1e3a8a" },
-      { label: t("totalBills"), val: String(orders), sub: `${t("totalDiscountLabel")}: ₹${totalDisc.toFixed(2)}`, bg: "#f8fafc", fg: "#111827" },
-      { label: t("cashUpiSplit"), val: `₹${cash.toFixed(0)} / ₹${upi.toFixed(0)}`, sub: `${t("cardLabel")}: ₹${card.toFixed(2)}`, bg: "#f8fafc", fg: "#111827" },
-      { label: t("lowStock"), val: String(lowStockItems.length), sub: t("liveInventory"), bg: "#fff7ed", fg: "#9a3412" }
+    const genTime = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+    const subInfo = [cfg.address, cfg.phone ? `Ph: ${cfg.phone}` : ""].filter(Boolean).join("  •  ");
+
+    const content = [
+      // Header
+      {
+        columns: [
+          {
+            stack: [
+              richText(cfg.shopName || "SarthiPOS Store", { fontSize: 15, bold: true, color: "#111827" }, fontCtx),
+              subInfo ? richText(subInfo, { fontSize: 8.4, color: "#4b5563", margin: [0, 2, 0, 0] }, fontCtx) : { text: "" }
+            ],
+            width: "*"
+          },
+          {
+            stack: [
+              richText(lbl("Daily Sales Report", "dailyReportTitle"), { fontSize: 12, bold: true, color: "#3b5ba9", alignment: "right" }, fontCtx),
+              richText(`${lbl("Date", "invDate")}: ${date}  |  ${lbl("Generated", "reportGeneratedAt")}: ${genTime}`, { fontSize: 8.2, color: "#4b5563", alignment: "right", margin: [0, 3, 0, 0] }, fontCtx)
+            ],
+            width: "auto"
+          }
+        ],
+        margin: [0, 0, 0, 6]
+      },
+      {
+        canvas: [{ type: "line", x1: 0, y1: 0, x2: 531, y2: 0, lineWidth: 1, lineColor: "#cbd5e1" }],
+        margin: [0, 0, 0, 10]
+      },
+      // 4 KPI Vector Cards
+      {
+        table: {
+          widths: ["*", "*", "*", "*"],
+          body: [[
+            {
+              fillColor: "#eff4ff",
+              stack: [
+                richText(lbl("Total Sales", "totalSales"), { fontSize: 7.8, bold: true, color: "#475569" }, fontCtx),
+                moneyCell(rev, { bold: true, fontSize: 11.5, color: "#1e3a8a", alignment: "left", margin: [0, 3, 0, 2] }, fontCtx),
+                richText(`${units} ${lbl("units", "unitsWord")}`, { fontSize: 7.5, color: "#64748b" }, fontCtx)
+              ]
+            },
+            {
+              fillColor: "#f8fafc",
+              stack: [
+                richText(lbl("Total Bills", "totalBills"), { fontSize: 7.8, bold: true, color: "#475569" }, fontCtx),
+                { text: String(orders), font: fontCtx.latinFont, fontSize: 11.5, bold: true, color: "#111827", margin: [0, 3, 0, 2] },
+                richText(`${lbl("Total Discount", "totalDiscountLabel")}: ₹${totalDisc.toFixed(2)}`, { fontSize: 7.5, color: "#64748b" }, fontCtx)
+              ]
+            },
+            {
+              fillColor: "#f8fafc",
+              stack: [
+                richText(lbl("Cash / UPI", "cashUpiSplit"), { fontSize: 7.8, bold: true, color: "#475569" }, fontCtx),
+                richText(`₹${cash.toFixed(0)} / ₹${upi.toFixed(0)}`, { fontSize: 10.5, bold: true, color: "#111827", margin: [0, 3, 0, 2] }, fontCtx),
+                richText(`${lbl("Card", "cardLabel")}: ₹${card.toFixed(2)}`, { fontSize: 7.5, color: "#64748b" }, fontCtx)
+              ]
+            },
+            {
+              fillColor: "#fff7ed",
+              stack: [
+                richText(lbl("Low Stock", "lowStock"), { fontSize: 7.8, bold: true, color: "#9a3412" }, fontCtx),
+                { text: String(lowStockItems.length), font: fontCtx.latinFont, fontSize: 11.5, bold: true, color: "#9a3412", margin: [0, 3, 0, 2] },
+                richText(lbl("Inventory", "liveInventory"), { fontSize: 7.5, color: "#9a3412" }, fontCtx)
+              ]
+            }
+          ]]
+        },
+        layout: {
+          hLineWidth: () => 0.6,
+          vLineWidth: () => 0.6,
+          hLineColor: () => "#e2e8f0",
+          vLineColor: () => "#e2e8f0",
+          paddingLeft: () => 7,
+          paddingRight: () => 7,
+          paddingTop: () => 6,
+          paddingBottom: () => 6
+        },
+        margin: [0, 0, 0, 14]
+      }
     ];
 
-    const gap = 14;
-    const cardW = (innerW - gap * 3) / 4;
-    const cardH = 92;
-    for (let i = 0; i < 4; i++) {
-      const cx = left + i * (cardW + gap);
-      const k = kpis[i];
-      ctx.fillStyle = k.bg;
-      ctx.strokeStyle = "#e2e8f0";
-      ctx.lineWidth = 1.5;
-      drawRoundedRect(ctx, cx, y, cardW, cardH, 12);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = "#475569";
-      ctx.font = `700 14px ${FONT_STACK}`;
-      ctx.textAlign = "left";
-      ctx.fillText(fitSingleLine(ctx, k.label, cardW - 20), cx + 12, y + 12);
-
-      ctx.fillStyle = k.fg;
-      ctx.font = `800 22px ${FONT_STACK}`;
-      ctx.fillText(fitSingleLine(ctx, k.val, cardW - 20), cx + 12, y + 34);
-
-      ctx.fillStyle = "#64748b";
-      ctx.font = `600 13px ${FONT_STACK}`;
-      ctx.fillText(fitSingleLine(ctx, k.sub, cardW - 20), cx + 12, y + 66);
-    }
-    y += cardH + 24;
-
-    // --- Bills Table ---
-    ctx.fillStyle = "#111827";
-    ctx.font = `800 20px ${FONT_STACK}`;
-    ctx.textAlign = "left";
-    ctx.fillText(`${t("reportBillsSection")} (${sales.length})`, left, y);
-    y += 30;
-
-    const bCols = {
-      idx: left + 8,
-      bill: left + 46,
-      time: left + 185,
-      cust: left + 335,
-      mode: left + 545,
-      mrp: left + 695,
-      disc: left + 805,
-      net: right - 8
-    };
-
-    function drawBillsHeader() {
-      const th = 38;
-      ctx.fillStyle = "#f1f5f9";
-      drawRoundedRect(ctx, left, y, innerW, th, 8);
-      ctx.fill();
-      ctx.fillStyle = "#334155";
-      ctx.font = `800 15px ${FONT_STACK}`;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
-      ctx.fillText("#", bCols.idx, y + th / 2);
-      ctx.fillText(t("reportColBill"), bCols.bill, y + th / 2);
-      ctx.fillText(t("reportColTime"), bCols.time, y + th / 2);
-      ctx.fillText(t("reportColCustomer"), bCols.cust, y + th / 2);
-      ctx.fillText(t("reportColMode"), bCols.mode, y + th / 2);
-      ctx.textAlign = "right";
-      ctx.fillText(t("reportColMrp"), bCols.mrp, y + th / 2);
-      ctx.fillText(t("reportColDisc"), bCols.disc, y + th / 2);
-      ctx.fillText(t("reportColNet"), bCols.net, y + th / 2);
-      ctx.textBaseline = "top";
-      y += th + 6;
-    }
+    // --- Bills Summary Table ---
+    content.push(
+      richText(`${lbl("Bills Summary", "reportBillsSection")} (${sales.length})`, { fontSize: 11, bold: true, color: "#111827", margin: [0, 0, 0, 6] }, fontCtx)
+    );
 
     if (!sales.length) {
-      ctx.fillStyle = "#f8fafc";
-      drawRoundedRect(ctx, left, y, innerW, 54, 10);
-      ctx.fill();
-      ctx.fillStyle = "#64748b";
-      ctx.font = `600 17px ${FONT_STACK}`;
-      ctx.textAlign = "center";
-      ctx.fillText(t("noSalesYet"), W / 2, y + 17);
-      y += 72;
+      content.push({
+        table: { widths: ["*"], body: [[richText(lbl("No bills recorded for this date yet.", "noSalesYet"), { fontSize: 9, color: "#64748b", alignment: "center" }, fontCtx)]] },
+        layout: { fillColor: () => "#f8fafc", hLineWidth: () => 0, vLineWidth: () => 0, paddingTop: () => 8, paddingBottom: () => 8 },
+        margin: [0, 0, 0, 14]
+      });
     } else {
-      drawBillsHeader();
+      const billsBody = [[
+        { text: "#", font: fontCtx.latinFont, fontSize: 8, bold: true, color: "#334155" },
+        richText(lbl("Bill No.", "reportColBill"), { fontSize: 8, bold: true, color: "#334155" }, fontCtx),
+        richText(lbl("Time", "reportColTime"), { fontSize: 8, bold: true, color: "#334155" }, fontCtx),
+        richText(lbl("Customer", "reportColCustomer"), { fontSize: 8, bold: true, color: "#334155" }, fontCtx),
+        richText(lbl("Mode", "reportColMode"), { fontSize: 8, bold: true, color: "#334155" }, fontCtx),
+        richText(lbl("MRP", "reportColMrp"), { fontSize: 8, bold: true, color: "#334155", alignment: "right" }, fontCtx),
+        richText(lbl("Disc", "reportColDisc"), { fontSize: 8, bold: true, color: "#334155", alignment: "right" }, fontCtx),
+        richText(lbl("Net", "reportColNet"), { fontSize: 8, bold: true, color: "#334155", alignment: "right" }, fontCtx)
+      ]];
+
       let sumMrp = 0;
       let sumDisc = 0;
       let sumNet = 0;
 
-      for (let i = 0; i < sales.length; i++) {
-        const s = sales[i];
+      sales.forEach((s, idx) => {
         const sMrp = num(s.subtotal ?? s.total);
         const sDisc = num(s.totalDiscount ?? 0);
         const sNet = num(s.total ?? 0);
@@ -1043,129 +1062,109 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
         sumDisc += sDisc;
         sumNet += sNet;
 
-        const rowH = 34;
-        ensureSpace(rowH + 6, () => {
-          ctx.fillStyle = "#475569";
-          ctx.font = `700 16px ${FONT_STACK}`;
-          ctx.textAlign = "left";
-          ctx.fillText(`${cfg.shopName || "SarthiPOS"} — ${t("dailyReportTitle")} (${date})`, left, y);
-          y += 28;
-          drawBillsHeader();
-        });
-
-        ctx.font = `600 15px ${FONT_STACK}`;
-        ctx.fillStyle = "#1f2937";
-        ctx.textAlign = "left";
-        ctx.fillText(String(i + 1), bCols.idx, y + 8);
-        ctx.font = `700 15px ${FONT_STACK}`;
-        ctx.fillText(fitSingleLine(ctx, s.invoiceNo || "-", 130), bCols.bill, y + 8);
-        ctx.font = `500 14px ${FONT_STACK}`;
-        ctx.fillStyle = "#475569";
-        ctx.fillText(fitSingleLine(ctx, s.displayTime || s.date || "", 142), bCols.time, y + 8);
-        ctx.fillStyle = "#1f2937";
-        ctx.fillText(fitSingleLine(ctx, s.customerName || "Walk-in", 200), bCols.cust, y + 8);
-        ctx.fillText(fitSingleLine(ctx, s.paymentMode || "Cash", 80), bCols.mode, y + 8);
-
-        ctx.textAlign = "right";
-        ctx.fillText(`₹${sMrp.toFixed(2)}`, bCols.mrp, y + 8);
-        ctx.fillStyle = sDisc > 0.005 ? "#047857" : "#94a3b8";
-        ctx.fillText(sDisc > 0.005 ? `-₹${sDisc.toFixed(2)}` : "—", bCols.disc, y + 8);
-        ctx.fillStyle = "#111827";
-        ctx.font = `700 15px ${FONT_STACK}`;
-        ctx.fillText(`₹${sNet.toFixed(2)}`, bCols.net, y + 8);
-
-        ctx.strokeStyle = "#e5e7eb";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(left, y + rowH);
-        ctx.lineTo(right, y + rowH);
-        ctx.stroke();
-        y += rowH;
-      }
+        billsBody.push([
+          { text: String(idx + 1), font: fontCtx.latinFont, fontSize: 8, color: "#475569" },
+          richText(s.invoiceNo || "-", { fontSize: 8, bold: true, color: "#111827" }, fontCtx),
+          richText(s.displayTime || s.date || "", { fontSize: 7.8, color: "#475569" }, fontCtx),
+          richText(s.customerName || "Walk-in", { fontSize: 8, color: "#1f2937" }, fontCtx),
+          richText(s.paymentMode || "Cash", { fontSize: 8, color: "#1f2937" }, fontCtx),
+          moneyCell(sMrp, { fontSize: 8, color: "#374151", alignment: "right" }, fontCtx),
+          sDisc > 0.005
+            ? moneyCell(sDisc, { prefix: "-", fontSize: 8, color: "#047857", alignment: "right" }, fontCtx)
+            : { text: "—", font: fontCtx.latinFont, fontSize: 8, color: "#94a3b8", alignment: "right" },
+          moneyCell(sNet, { bold: true, fontSize: 8, color: "#111827", alignment: "right" }, fontCtx)
+        ]);
+      });
 
       // Totals Row
-      ensureSpace(46);
-      ctx.fillStyle = "#eff4ff";
-      drawRoundedRect(ctx, left, y + 4, innerW, 38, 8);
-      ctx.fill();
-      ctx.fillStyle = "#1e3a8a";
-      ctx.font = `800 16px ${FONT_STACK}`;
-      ctx.textAlign = "left";
-      ctx.fillText(t("reportTotalsLabel"), left + 12, y + 14);
-      ctx.textAlign = "right";
-      ctx.fillText(`₹${sumMrp.toFixed(2)}`, bCols.mrp, y + 14);
-      ctx.fillText(`-₹${sumDisc.toFixed(2)}`, bCols.disc, y + 14);
-      ctx.fillText(`₹${sumNet.toFixed(2)}`, bCols.net, y + 14);
-      y += 58;
+      billsBody.push([
+        richText(lbl("Day Totals", "reportTotalsLabel"), { colSpan: 5, fontSize: 8.5, bold: true, color: "#1e3a8a" }, fontCtx),
+        {}, {}, {}, {},
+        moneyCell(sumMrp, { bold: true, fontSize: 8.5, color: "#1e3a8a", alignment: "right" }, fontCtx),
+        moneyCell(sumDisc, { prefix: "-", bold: true, fontSize: 8.5, color: "#1e3a8a", alignment: "right" }, fontCtx),
+        moneyCell(sumNet, { bold: true, fontSize: 8.8, color: "#1e3a8a", alignment: "right" }, fontCtx)
+      ]);
+
+      const lastIdx = billsBody.length - 1;
+      content.push({
+        table: {
+          headerRows: 1,
+          widths: [18, "auto", "auto", "*", "auto", "auto", "auto", "auto"],
+          body: billsBody
+        },
+        layout: {
+          fillColor: (rowIndex) => (rowIndex === 0 ? "#f1f5f9" : rowIndex === lastIdx ? "#eff4ff" : null),
+          hLineWidth: (i) => (i === 0 ? 0 : 0.5),
+          vLineWidth: () => 0,
+          hLineColor: () => "#e5e7eb",
+          paddingLeft: () => 4,
+          paddingRight: () => 4,
+          paddingTop: () => 4.5,
+          paddingBottom: () => 4.5
+        },
+        margin: [0, 0, 0, 14]
+      });
     }
 
     // --- Low / Out of Stock Section ---
-    ensureSpace(88);
-    ctx.fillStyle = "#9a3412";
-    ctx.font = `800 19px ${FONT_STACK}`;
-    ctx.textAlign = "left";
-    ctx.fillText(`${t("reportLowStockSection")} (${lowStockItems.length})`, left, y);
-    y += 28;
+    content.push(
+      richText(`${lbl("Low / Out of Stock Items", "reportLowStockSection")} (${lowStockItems.length})`, { fontSize: 10.5, bold: true, color: "#9a3412", margin: [0, 2, 0, 6] }, fontCtx)
+    );
 
     if (!lowStockItems.length) {
-      ctx.fillStyle = "#ecfdf5";
-      drawRoundedRect(ctx, left, y, innerW, 42, 8);
-      ctx.fill();
-      ctx.fillStyle = "#065f46";
-      ctx.font = `700 15px ${FONT_STACK}`;
-      ctx.textAlign = "left";
-      ctx.fillText(t("reportAllStockOk"), left + 14, y + 12);
-      y += 54;
+      content.push({
+        table: { widths: ["*"], body: [[richText(lbl("All inventory items are adequately stocked.", "reportAllStockOk"), { fontSize: 8.5, bold: true, color: "#065f46" }, fontCtx)]] },
+        layout: { fillColor: () => "#ecfdf5", hLineWidth: () => 0, vLineWidth: () => 0, paddingLeft: () => 8, paddingTop: () => 6, paddingBottom: () => 6 }
+      });
     } else {
-      for (const it of lowStockItems) {
-        const rowH = 30;
-        ensureSpace(rowH + 6);
-        ctx.font = `600 15px ${FONT_STACK}`;
-        ctx.fillStyle = "#1f2937";
-        ctx.textAlign = "left";
-        const grp = [it.group, it.subgroup].filter(Boolean).join(" / ");
-        ctx.fillText(fitSingleLine(ctx, it.name, 420), left + 8, y + 6);
-        ctx.fillStyle = "#64748b";
-        ctx.font = `500 14px ${FONT_STACK}`;
-        ctx.fillText(fitSingleLine(ctx, grp, 260), left + 440, y + 6);
-
+      const lowBody = lowStockItems.map((it) => {
         const st = num(it.stock);
-        ctx.textAlign = "right";
-        ctx.font = `700 15px ${FONT_STACK}`;
-        ctx.fillStyle = st <= 0 ? "#b91c1c" : "#b45309";
-        ctx.fillText(`${st} ${it.unit || "pcs"} (Min ${num(it.minStock ?? 5)})`, right - 8, y + 6);
-
-        ctx.strokeStyle = "#f1f5f9";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(left, y + rowH);
-        ctx.lineTo(right, y + rowH);
-        ctx.stroke();
-        y += rowH;
-      }
+        const grp = [it.group, it.subgroup].filter(Boolean).join(" / ");
+        return [
+          richText(it.name, { fontSize: 8.3, color: "#1f2937" }, fontCtx),
+          richText(grp || "—", { fontSize: 8, color: "#64748b" }, fontCtx),
+          richText(`${st} ${it.unit || "pcs"} (Min ${num(it.minStock ?? 5)})`, { fontSize: 8.2, bold: true, color: st <= 0 ? "#b91c1c" : "#b45309", alignment: "right" }, fontCtx)
+        ];
+      });
+      content.push({
+        table: { widths: ["*", "auto", "auto"], body: lowBody },
+        layout: {
+          hLineWidth: (i) => (i === 0 ? 0 : 0.4),
+          vLineWidth: () => 0,
+          hLineColor: () => "#f1f5f9",
+          paddingLeft: () => 4,
+          paddingRight: () => 4,
+          paddingTop: () => 4,
+          paddingBottom: () => 4
+        }
+      });
     }
 
-    // Stamp page numbers on every page & build compact A4 PDF
-    const { jsPDF } = window.jspdf;
-    const pdfDoc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
+    const docDefinition = {
+      pageSize: "A4",
+      pageOrientation: "portrait",
+      pageMargins: [32, 30, 32, 32],
+      info: {
+        title: `${cfg.shopName || "SarthiPOS"} Daily Report ${date}`,
+        author: "SarthiPOS"
+      },
+      defaultStyle: {
+        font: fontCtx.latinFont,
+        fontSize: 8.5,
+        color: "#111827"
+      },
+      footer: (currentPage, pageCount) => ({
+        columns: [
+          { text: "SarthiPOS Daily Report", font: fontCtx.latinFont, fontSize: 7.5, color: "#94a3b8" },
+          { text: `Page ${currentPage} / ${pageCount}`, font: fontCtx.latinFont, fontSize: 7.5, color: "#94a3b8", alignment: "right" }
+        ],
+        margin: [32, 8, 32, 0]
+      }),
+      content
+    };
 
-    pages.forEach((pgCanvas, idx) => {
-      const pCtx = pgCanvas.getContext("2d");
-      pCtx.fillStyle = "#94a3b8";
-      pCtx.font = `600 14px ${FONT_STACK}`;
-      pCtx.textAlign = "left";
-      pCtx.textBaseline = "top";
-      pCtx.fillText("SarthiPOS", left, footerY);
-      pCtx.textAlign = "right";
-      pCtx.fillText(`${t("reportPageLabel")} ${idx + 1} ${t("reportOfLabel")} ${pages.length}`, right, footerY);
-
-      const img = pgCanvas.toDataURL("image/jpeg", 0.76);
-      if (idx > 0) pdfDoc.addPage("a4", "portrait");
-      pdfDoc.addImage(img, "JPEG", 0, 0, 210, 297, undefined, "MEDIUM");
-    });
-
+    const blob = await getPdfBlob(docDefinition, fontCtx);
     const fname = buildStampedFilename(cfg.shopName || "SarthiPOS", `DailyReport-${date}`, "pdf");
-    const blob = pdfDoc.output("blob");
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
