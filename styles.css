@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v8) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v9) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -112,7 +112,7 @@ body {
 /* Expressive Keyframes */
 @keyframes popIn {
   0% { opacity: 0; transform: translateY(12px) scale(0.97); }
-  100% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 1; transform: none; }
 }
 
 @keyframes badgeBounce {
@@ -126,7 +126,7 @@ body {
 }
 
 .pop-in {
-  animation: popIn 0.32s var(--spring) both;
+  animation: popIn 0.28s var(--spring) backwards;
 }
 
 .badge-bounce {
@@ -2248,5 +2248,190 @@ textarea {
   .icon-btn {
     width: 38px;
     height: 38px;
+  }
+}
+
+
+/* =========================================================
+   v9 FIXES: ROCK-SOLID MOBILE POS BILL SHEET, HELP? POPOVER, DANGER ZONE & GUIDE TABS
+   ========================================================= */
+body.sheet-open {
+  overflow: hidden;
+}
+
+@media (max-width: 839px) {
+  .mobile-cart-backdrop {
+    z-index: 62;
+    background: rgba(15, 17, 25, 0.56);
+    -webkit-backdrop-filter: blur(3px);
+    backdrop-filter: blur(3px);
+  }
+
+  .cart-panel.mobile-sheet-open {
+    position: fixed !important;
+    top: max(10px, env(safe-area-inset-top, 10px)) !important;
+    bottom: max(10px, env(safe-area-inset-bottom, 10px)) !important;
+    left: 8px !important;
+    right: 8px !important;
+    height: auto !important;
+    max-height: none !important;
+    width: auto !important;
+    z-index: 65 !important;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 0 14px 18px !important;
+    border-radius: 24px;
+    animation: modalUp 0.22s var(--spring) backwards;
+  }
+
+  .cart-panel.mobile-sheet-open .cart-sheet-header {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: var(--md-surface-card);
+    padding: 14px 0 10px;
+    margin-bottom: 8px !important;
+    border-bottom: 1px solid var(--md-outline-variant);
+  }
+
+  .cart-panel.mobile-sheet-open .cart-list {
+    max-height: none;
+    overflow-y: visible;
+    margin-top: 4px;
+  }
+}
+
+/* Top-Right Help? Button & 4-Action Support Popover */
+.help-top-btn {
+  height: 40px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--md-outline-variant);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.84rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.18s var(--spring), background 0.2s;
+}
+
+.help-top-btn:active {
+  transform: scale(0.94);
+}
+
+.support-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 10px;
+}
+
+.support-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 13px 10px;
+  border-radius: 16px;
+  border: 1.5px solid var(--md-outline-variant);
+  background: var(--md-surface-low);
+  color: var(--md-on-surface);
+  text-decoration: none;
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: transform 0.18s var(--spring), background 0.2s, border-color 0.2s;
+}
+
+.support-action-btn:hover {
+  border-color: var(--md-primary);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  transform: translateY(-1px);
+}
+
+.support-action-btn.wa-accent {
+  border-color: rgba(18, 140, 126, 0.35);
+}
+
+.support-action-btn.wa-accent:hover {
+  background: var(--md-whatsapp);
+  color: #ffffff;
+  border-color: var(--md-whatsapp);
+}
+
+.support-action-btn .material-symbols-rounded {
+  font-size: 22px;
+}
+
+/* Guide Modal Quick-Switch Tabs */
+.guide-tabs-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+/* Orphaned Items Recovery Banner in Manage */
+.orphan-alert-box {
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+  border: 1.5px dashed var(--md-warn);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+/* Danger Zone Card (Settings) & Written Confirmation Modal */
+.danger-zone-card {
+  border: 1.5px solid var(--md-error);
+  background: color-mix(in srgb, var(--md-error-container) 28%, var(--md-surface-card));
+}
+
+.danger-phrase-box {
+  background: var(--md-error-container);
+  color: var(--md-error);
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-family: monospace;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-align: center;
+  margin: 10px 0 12px;
+  user-select: all;
+}
+
+.smart-inv-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-size: 0.8rem;
+  font-weight: 800;
+  font-family: monospace;
+}
+
+@media (max-width: 400px) {
+  .help-top-btn {
+    height: 38px;
+    padding: 0 10px;
+    font-size: 0.8rem;
   }
 }

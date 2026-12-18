@@ -236,6 +236,79 @@ function getPdfBlob(docDefinition, fontCtx) {
 }
 
 // =========================================================
+// SMART INVOICE NUMBER GENERATOR (e.g. GP-18122026-193014)
+// =========================================================
+const DEVA_INITIAL_MAP = {
+  "अ": "A", "आ": "A", "इ": "I", "ई": "I", "उ": "U", "ऊ": "U", "ए": "E", "ऐ": "A", "ओ": "O", "औ": "A",
+  "क": "K", "ख": "K", "ग": "G", "घ": "G", "च": "C", "छ": "C", "ज": "J", "झ": "J",
+  "ट": "T", "ठ": "T", "ड": "D", "ढ": "D", "त": "T", "थ": "T", "द": "D", "ध": "D", "न": "N",
+  "प": "P", "फ": "F", "ब": "B", "भ": "B", "म": "M", "य": "Y", "र": "R", "ल": "L", "व": "V",
+  "श": "S", "ष": "S", "स": "S", "ह": "H", "क्ष": "K", "त्र": "T", "ज्ञ": "G"
+};
+
+function charToInitial(ch) {
+  if (!ch) return "";
+  if (/[A-Za-z0-9]/.test(ch)) return ch.toUpperCase();
+  if (DEVA_INITIAL_MAP[ch]) return DEVA_INITIAL_MAP[ch];
+  return "";
+}
+
+export function getShopInitials(shopName) {
+  const clean = String(shopName || "").trim();
+  if (!clean) return "SP";
+  const words = clean
+    .split(/[\s\-_./&|,]+/)
+    .map((w) => w.replace(/^[^A-Za-z0-9\u0900-\u097F]+/, ""))
+    .filter(Boolean);
+
+  if (words.length >= 2) {
+    const initials = words
+      .map((w) => charToInitial(w[0]))
+      .filter(Boolean)
+      .slice(0, 4)
+      .join("");
+    if (initials.length >= 2) return initials;
+  }
+
+  if (words.length === 1) {
+    const w = words[0];
+    // Handle camelCase single words like "SarthiPOS" -> "SP"
+    const caps = w.match(/[A-Z]/g);
+    if (caps && caps.length >= 2 && /[a-z]/.test(w)) {
+      return caps.slice(0, 3).join("");
+    }
+    const letters = Array.from(w).map(charToInitial).filter(Boolean).join("");
+    if (letters.length >= 2) return letters.slice(0, 2);
+    if (letters.length === 1) return letters;
+  }
+
+  return "SP";
+}
+
+export function generateSmartInvoiceNo(config, dateObj = new Date()) {
+  const mode = config?.invoiceNoMode || "smart";
+  if (mode === "sequential") {
+    const prefix = config?.prefix || "INV-";
+    const nextNo = Math.max(1, Math.floor(Number(config?.nextInvoiceNo || 1001)));
+    return `${prefix}${nextNo}`;
+  }
+
+  const rawPrefix = String(config?.prefix || "").trim();
+  const cleanedCustom = rawPrefix.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  // If user still has default "INV-" or blank, auto-derive initials from Store Name (e.g. "Gupta Pharmacy" -> "GP")
+  const initials =
+    cleanedCustom && cleanedCustom !== "INV"
+      ? cleanedCustom.slice(0, 6)
+      : getShopInitials(config?.shopName);
+
+  const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();
+  const pad = (x) => String(x).padStart(2, "0");
+  const ddmmyyyy = `${pad(d.getDate())}${pad(d.getMonth() + 1)}${d.getFullYear()}`;
+  const hhmmss = `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `${initials}-${ddmmyyyy}-${hhmmss}`;
+}
+
+// =========================================================
 // SHARED CONFIG & FILENAME HELPERS
 // =========================================================
 export function parseDiscountPresets(raw) {
@@ -287,7 +360,8 @@ export function getDefaultInvoiceConfig(shopName = "SarthiPOS Store") {
     phone: "",
     gstin: "",
     upiId: "",
-    prefix: "INV-",
+    invoiceNoMode: "smart",
+    prefix: "",
     nextInvoiceNo: 1001,
     discountPresets: [0, 5, 10, 15, 20],
     footerNote: "Thank you for visiting! / धन्यवाद, फिर पधारें!",

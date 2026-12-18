@@ -353,6 +353,53 @@ export const DICT = {
 
     // --- Admin Module Export ---
     adminExportModuleBtn: "Export Store Module (.json)",
+    // --- Top-Right Help? Support Popover ---
+    helpTopBtn: "Help?",
+    supportCardTitle: "Need Help?",
+    supportCardSub: "Reach us directly or read the step-by-step guide.",
+    supportCallBtn: "Call",
+    supportWhatsappBtn: "WhatsApp",
+    supportEmailBtn: "Email",
+    supportGuideBtn: "View Guide",
+
+    // --- Smart Invoice Number Format ---
+    invNoModeLabel: "Invoice Number Format",
+    invModeSmart: "Smart (Initials-DDMMYYYY-HHMMSS)",
+    invModeSeq: "Sequential (Prefix + Number)",
+    invInitialsHint: "Leave blank to auto-use Shop Name initials (e.g. GP-18122026-193014)",
+
+    // --- Rich Sales CSV ---
+    exportSalesCsvShort: "Sales CSV",
+    toastSalesCsvDownloaded: "Detailed Sales CSV downloaded!",
+
+    // --- Delete Group Modal & Orphaned Items ---
+    delGroupModalTitle: "Delete Group",
+    delGroupHasItemsDesc: "This group currently has items linked to it. Choose how to handle them:",
+    delGroupAndItemsBtn: "Delete Group & All Its Items",
+    delGroupMoveItemsBtn: "Move Items to Another Group & Delete",
+    delGroupTargetLabel: "Move items into:",
+    orphanItemsBanner: "Orphaned items found from deleted group(s)",
+    deleteOrphanItemsBtn: "Delete Orphaned Items",
+    restoreOrphanGroupsBtn: "Restore Group(s)",
+    toastOrphanCleaned: "Orphaned items removed!",
+    toastOrphanRestored: "Deleted group(s) restored to Manage!",
+    toastGroupAndItemsDeleted: "Group and its items deleted!",
+    toastGroupMovedDeleted: "Items moved and group removed!",
+
+    // --- Clear All Inventory & Reset Store (Written Confirmation) ---
+    clearInventoryBtn: "Clear All Inventory",
+    dangerZoneTitle: "Danger Zone — Reset Store",
+    dangerZoneSub: "Permanently wipe inventory, bills, and reports. Download CSV/Module backups first.",
+    resetStoreBtn: "Clear All Data (Reset)",
+    clearInvWarnTitle: "Clear All Inventory?",
+    clearInvWarnBody: "This will permanently delete ALL items in your inventory. Your past bills and reports will remain safe. This cannot be undone.",
+    resetStoreWarnTitle: "Clear All Store Data (Full Reset)?",
+    resetStoreWarnBody: "This will permanently delete ALL Inventory items, ALL Bills/Sales, and ALL Daily Reports, and reset groups back to defaults. Your login account stays intact.",
+    typeToConfirmLabel: "Type the exact phrase below to confirm:",
+    confirmDangerBtn: "Permanently Delete",
+    toastInventoryCleared: "All inventory items cleared!",
+    toastStoreResetDone: "Store data reset completely!",
+
 
   },
 
@@ -707,6 +754,53 @@ export const DICT = {
 
     // --- एडमिन मॉड्यूल एक्सपोर्ट ---
     adminExportModuleBtn: "स्टोर मॉड्यूल एक्सपोर्ट (.json)",
+    // --- ऊपर दाईं ओर Help? सपोर्ट कार्ड ---
+    helpTopBtn: "मदद?",
+    supportCardTitle: "मदद चाहिए?",
+    supportCardSub: "सीधे हमसे संपर्क करें या ऐप की गाइड पढ़ें।",
+    supportCallBtn: "कॉल करें",
+    supportWhatsappBtn: "WhatsApp",
+    supportEmailBtn: "ईमेल",
+    supportGuideBtn: "गाइड देखें",
+
+    // --- स्मार्ट बिल नंबर ---
+    invNoModeLabel: "बिल नंबर का तरीका",
+    invModeSmart: "स्मार्ट (Initials-DDMMYYYY-HHMMSS)",
+    invModeSeq: "क्रम से (Prefix + नंबर)",
+    invInitialsHint: "खाली छोड़ने पर दुकान के नाम के पहले अक्षर अपने आप लगेंगे (जैसे: GP-18122026-193014)",
+
+    // --- बेहतर सेल्स CSV ---
+    exportSalesCsvShort: "सेल्स CSV",
+    toastSalesCsvDownloaded: "पूरी सेल्स रिपोर्ट CSV डाउनलोड हो गई!",
+
+    // --- ग्रुप हटाना और पुराने छूटे सामान ---
+    delGroupModalTitle: "ग्रुप हटाएं",
+    delGroupHasItemsDesc: "इस ग्रुप के अंदर सामान जुड़े हुए हैं। आप क्या करना चाहते हैं?",
+    delGroupAndItemsBtn: "ग्रुप और इसके सभी सामान हटाएं",
+    delGroupMoveItemsBtn: "सामान दूसरे ग्रुप में भेजें और ग्रुप हटाएं",
+    delGroupTargetLabel: "सामान किस ग्रुप में भेजें:",
+    orphanItemsBanner: "हटाए गए ग्रुप के कुछ सामान अभी भी स्टॉक में हैं",
+    deleteOrphanItemsBtn: "ये सामान हटाएं",
+    restoreOrphanGroupsBtn: "ग्रुप वापस लाएं",
+    toastOrphanCleaned: "हटाए गए ग्रुप के सभी सामान साफ हो गए!",
+    toastOrphanRestored: "हटाए गए ग्रुप वापस जोड़ दिए गए!",
+    toastGroupAndItemsDeleted: "ग्रुप और उसके सभी सामान हटा दिए गए!",
+    toastGroupMovedDeleted: "सामान दूसरे ग्रुप में गए और पुराना ग्रुप हट गया!",
+
+    // --- सारा स्टॉक साफ करें और पूरा डेटा रीसेट ---
+    clearInventoryBtn: "सारा स्टॉक साफ करें",
+    dangerZoneTitle: "डेंजर ज़ोन — पूरा डेटा रीसेट",
+    dangerZoneSub: "स्टॉक, बिल और रिपोर्ट हमेशा के लिए मिटाएं। पहले CSV या मॉड्यूल बैकअप ज़रूर ले लें।",
+    resetStoreBtn: "सारा डेटा मिटाएं (Reset)",
+    clearInvWarnTitle: "क्या सारा स्टॉक मिटाना है?",
+    clearInvWarnBody: "इससे आपकी दुकान की स्टॉक लिस्ट के सभी सामान हमेशा के लिए हट जाएंगे। पुराने बिल और रिपोर्ट सुरक्षित रहेंगे।",
+    resetStoreWarnTitle: "क्या दुकान का सारा डेटा रीसेट करना है?",
+    resetStoreWarnBody: "इससे सभी स्टॉक सामान, सभी बिल/बिक्री और सभी रिपोर्ट हमेशा के लिए मिट जाएंगी और ग्रुप नए सिरे से सेट हो जाएंगे। आपका लॉगिन बना रहेगा।",
+    typeToConfirmLabel: "पक्का करने के लिए नीचे लिखा शब्द हूबहू टाइप करें:",
+    confirmDangerBtn: "हमेशा के लिए मिटाएं",
+    toastInventoryCleared: "सारा स्टॉक साफ हो गया!",
+    toastStoreResetDone: "दुकान का सारा डेटा रीसेट हो गया!",
+
 
   }
 };

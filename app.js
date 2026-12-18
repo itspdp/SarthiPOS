@@ -32,6 +32,8 @@ import { getLang, setLang, t } from "./i18n.js";
 import {
   parseDiscountPresets,
   buildStampedFilename,
+  getShopInitials,
+  generateSmartInvoiceNo,
   getDefaultInvoiceConfig,
   buildInvoiceHTML,
   downloadInvoicePDF,
@@ -48,6 +50,16 @@ import {
 // (Must match the exact same UID in firestore.rules)
 // =====================================================================
 const SUPERADMIN_UID = "nDXrYVbttjTPqMhWPKLOwH5QL0n2";
+
+// =====================================================================
+// HELP? SUPPORT CONTACT DETAILS (Edit with your own support details)
+// =====================================================================
+const SUPPORT_CONTACT = {
+  phone: "+917987942503",
+  whatsapp: "917987942503",
+  email: "andronooby@gmail.com",
+  name: "SarthiPOS Support"
+};
 
 function isSuperAdminUser(user) {
   return Boolean(
@@ -116,7 +128,11 @@ function showToast(msg, isError = false) {
 }
 
 function getActiveShopName() {
-  return state.invoiceConfig?.shopName || state.profile?.shopName || "SarthiPOS";
+  const invName = state.invoiceConfigLoaded ? (state.invoiceConfig?.shopName || "").trim() : "";
+  const profName = (state.profile?.shopName || "").trim();
+  if (invName && invName !== "SarthiPOS Store") return invName;
+  if (profName) return profName;
+  return invName || "SarthiPOS";
 }
 
 function getActiveDiscountPresets() {
@@ -170,7 +186,10 @@ const state = {
   stagedModule: null,
   profile: null,
   taxonomy: { groups: {} },
-  invoiceConfig: getDefaultInvoiceConfig(),
+  invoiceConfigLoaded: false,
+  invoiceConfig: getDefaultInvoiceConfig(""),
+  pendingDeleteGroup: null,
+  dangerAction: null,
   items: [],
   sales: [],
   reportMode: "day", // "day" | "month"
@@ -418,6 +437,7 @@ function applyFontSize(size) {
 }
 
 function toggleDisplayPopover() {
+  closeHelpPopover();
   const pop = document.getElementById("display-popover");
   const isHidden = pop.classList.contains("hidden");
   pop.classList.toggle("hidden", !isHidden);
@@ -450,11 +470,57 @@ function toggleLang() {
   }
 }
 
-function openHelpModal(tabKey) {
-  const cap = tabKey.charAt(0).toUpperCase() + tabKey.slice(1);
+function initSupportContactLinks() {
+  const callEl = document.getElementById("support-call-link");
+  const emailEl = document.getElementById("support-email-link");
+  if (callEl) callEl.href = `tel:${SUPPORT_CONTACT.phone}`;
+  if (emailEl) {
+    emailEl.href = `mailto:${SUPPORT_CONTACT.email}?subject=${encodeURIComponent("SarthiPOS Support Request")}`;
+  }
+}
+
+function toggleHelpPopover() {
+  closeDisplayPopover();
+  const pop = document.getElementById("help-popover");
+  const isHidden = pop.classList.contains("hidden");
+  pop.classList.toggle("hidden", !isHidden);
+  document.getElementById("help-popover-backdrop").classList.toggle("hidden", !isHidden);
+}
+
+function closeHelpPopover() {
+  document.getElementById("help-popover")?.classList.add("hidden");
+  document.getElementById("help-popover-backdrop")?.classList.add("hidden");
+}
+
+function openSupportWhatsApp() {
+  closeHelpPopover();
+  const shop = state.user ? getActiveShopName() : "SarthiPOS";
+  const msg =
+    getLang() === "hi"
+      ? `नमस्ते ${SUPPORT_CONTACT.name}, मुझे अपनी दुकान (${shop}) के लिए SarthiPOS में मदद चाहिए।`
+      : `Hello ${SUPPORT_CONTACT.name}, I need help with SarthiPOS for my store (${shop}).`;
+  const phone = normalizeWaPhone(SUPPORT_CONTACT.whatsapp);
+  const waUrl = phone
+    ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+    : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  window.open(waUrl, "_blank", "noopener");
+}
+
+function openHelpModal(tabKey = "home") {
+  closeHelpPopover();
+  const validTabs = ["home", "pos", "manage", "settings", "admin"];
+  const key = validTabs.includes(tabKey) ? tabKey : "home";
+  const cap = key.charAt(0).toUpperCase() + key.slice(1);
   const title = t(`helpTitle${cap}`);
   const points = t(`helpBody${cap}`);
   document.getElementById("help-modal-title").textContent = title;
+
+  const adminPill = document.getElementById("guide-tab-admin");
+  if (adminPill) adminPill.classList.toggle("hidden", !isSuperAdminUser(state.user));
+  document.querySelectorAll(".guide-tab-pill").forEach((b) => {
+    b.classList.toggle("active", b.dataset.guideTab === key);
+  });
+
   const listEl = document.getElementById("help-modal-list");
   listEl.innerHTML = (Array.isArray(points) ? points : [])
     .map(
@@ -585,7 +651,7 @@ function clearListeners() {
 }
 
 function updateTopBarBranding() {
-  const displayName = state.invoiceConfig?.shopName || state.profile?.shopName || "SarthiPOS";
+  const displayName = getActiveShopName();
   const preset = getPreset(state.profile?.shopType);
   const iconName = state.profile?.customIcon || preset.icon;
   document.getElementById("top-shop-name").textContent = displayName;
@@ -616,7 +682,10 @@ async function attachStoreListenersAndEnter(user) {
   const uid = user.uid;
   const profileRef = doc(db, `stores/${uid}/meta/profile`);
 
-  let directorySynced = false;
+  let directorySyncedFromProfile = false;
+  let directorySyncedFromInv = false;
+  state.invoiceConfigLoaded = false;
+
   state.unsubs.push(
     onSnapshot(profileRef, (snap) => {
       if (!snap.exists()) return;
@@ -624,14 +693,21 @@ async function attachStoreListenersAndEnter(user) {
       state.settingsSelectedPreset = state.profile.shopType || "custom";
       updateTopBarBranding();
       renderSettingsPresetPicker();
-      if (!directorySynced) {
-        directorySynced = true;
-        syncStoreDirectoryDoc(uid, {
-          shopName: state.invoiceConfig?.shopName || state.profile.shopName || "SarthiPOS Store",
+      if (!directorySyncedFromProfile) {
+        directorySyncedFromProfile = true;
+        const realName =
+          (state.invoiceConfigLoaded && state.invoiceConfig?.shopName && state.invoiceConfig.shopName !== "SarthiPOS Store"
+            ? state.invoiceConfig.shopName
+            : state.profile.shopName) || "";
+        const payload = {
           shopType: state.profile.shopType || "custom",
           ownerEmail: user.email || state.profile.ownerEmail || "",
           ownerName: user.displayName || ""
-        });
+        };
+        if (realName && realName !== "SarthiPOS Store") {
+          payload.shopName = realName;
+        }
+        syncStoreDirectoryDoc(uid, payload);
       }
     })
   );
@@ -647,15 +723,21 @@ async function attachStoreListenersAndEnter(user) {
 
   state.unsubs.push(
     onSnapshot(doc(db, `stores/${uid}/meta/invoiceConfig`), (snap) => {
-      const defaults = getDefaultInvoiceConfig(state.profile?.shopName);
+      state.invoiceConfigLoaded = true;
+      const defaults = getDefaultInvoiceConfig(state.profile?.shopName || "");
       if (snap.exists()) {
         const d = snap.data();
         state.invoiceConfig = {
           ...defaults,
           ...d,
+          invoiceNoMode: d.invoiceNoMode || "smart",
           discountPresets: parseDiscountPresets(d.discountPresets),
           toggles: { ...defaults.toggles, ...(d.toggles || {}) }
         };
+        if (!directorySyncedFromInv && d.shopName && d.shopName.trim() && d.shopName.trim() !== "SarthiPOS Store") {
+          directorySyncedFromInv = true;
+          syncStoreDirectoryDoc(uid, { shopName: d.shopName.trim() });
+        }
       } else {
         state.invoiceConfig = defaults;
       }
@@ -679,6 +761,7 @@ async function attachStoreListenersAndEnter(user) {
       renderHomeInventory();
       renderPosCatalog();
       renderManageItems();
+      renderGroupsManager();
       renderSettingsPresetPicker();
       renderCart();
     })
@@ -1646,9 +1729,8 @@ async function completeSale() {
       // --- NEW BILL ---
       const today = getLocalDateISO();
       const now = new Date();
-      const prefix = state.invoiceConfig.prefix || "INV-";
-      const nextNo = Math.max(1, Math.floor(Number(state.invoiceConfig.nextInvoiceNo || 1001)));
-      const invoiceNo = `${prefix}${nextNo}`;
+      const cfgWithRealName = { ...state.invoiceConfig, shopName: getActiveShopName() };
+      const invoiceNo = generateSmartInvoiceNo(cfgWithRealName, now);
 
       const salePayload = {
         invoiceNo,
@@ -1696,11 +1778,13 @@ async function completeSale() {
         { merge: true }
       );
 
-      batch.set(
-        doc(db, `stores/${uid}/meta/invoiceConfig`),
-        { nextInvoiceNo: increment(1) },
-        { merge: true }
-      );
+      if (state.invoiceConfig.invoiceNoMode === "sequential") {
+        batch.set(
+          doc(db, `stores/${uid}/meta/invoiceConfig`),
+          { nextInvoiceNo: increment(1) },
+          { merge: true }
+        );
+      }
 
       await batch.commit();
       finalSaleObj = { id: saleRef.id, ...salePayload };
@@ -1781,6 +1865,8 @@ async function voidSale(saleId, btnEl) {
 
 // ---------- RENDER: MANAGE (ITEMS & GROUPS) ----------
 function renderManageItems() {
+  const clearInvBtn = document.getElementById("clear-all-inventory-btn");
+  if (clearInvBtn) clearInvBtn.disabled = state.items.length === 0;
   const grid = document.getElementById("manage-items-grid");
   const q = state.manageSearch.trim().toLowerCase();
   const list = q
@@ -1830,17 +1916,37 @@ function renderManageItems() {
   });
 }
 
+function getOrphanedItems() {
+  const validGroups = new Set(Object.keys(state.taxonomy.groups || {}));
+  return state.items.filter((it) => it.group && !validGroups.has(it.group));
+}
+
 function renderGroupsManager() {
   const container = document.getElementById("groups-accordion");
   const groups = state.taxonomy.groups || {};
   const keys = Object.keys(groups);
 
+  // Detect any leftover orphaned items from previously deleted groups
+  const orphans = getOrphanedItems();
+  const orphanBanner = document.getElementById("orphan-items-banner");
+  if (orphanBanner) {
+    if (orphans.length > 0) {
+      const orphanGroupNames = Array.from(new Set(orphans.map((o) => o.group)));
+      document.getElementById("orphan-items-text").textContent =
+        `${t("orphanItemsBanner")}: ${orphans.length} ${t("itemsWord")} (${orphanGroupNames.join(", ")})`;
+      orphanBanner.classList.remove("hidden");
+    } else {
+      orphanBanner.classList.add("hidden");
+    }
+  }
+
   container.innerHTML = keys
-    .map(
-      (g) => `
+    .map((g) => {
+      const itemCount = state.items.filter((it) => it.group === g).length;
+      return `
       <div class="group-block">
         <div class="group-header">
-          <span>${esc(g)}</span>
+          <span>${esc(g)} <span class="mini-tag" style="margin-left:4px;">${itemCount} ${esc(t("itemsWord"))}</span></span>
           <button type="button" class="btn btn-danger btn-sm del-group-btn" data-g="${esc(g)}">
             <span class="material-symbols-rounded" style="font-size:16px;">delete</span>
           </button>
@@ -1856,24 +1962,30 @@ function renderGroupsManager() {
             .join("")}
         </div>
         <div style="display:flex;gap:8px;">
-          <input type="text" class="sub-input" placeholder="${esc(t("newSubgroupPlaceholder"))}" style="padding:8px 12px;font-size:0.84rem;" />
+          <input type="text" class="sub-input" placeholder="${esc(t("newSubgroupPlaceholder"))}" style="padding:8px 12px;font-size:0.86rem;" />
           <button type="button" class="btn btn-tonal btn-sm add-sub-btn" data-g="${esc(g)}">+</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   container.querySelectorAll(".del-group-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const targetGroup = btn.dataset.g;
       const currentKeys = Object.keys(state.taxonomy.groups || {});
       if (currentKeys.length <= 1) {
         showToast(t("toastKeepOneGroup"), true);
         return;
       }
+      const linkedItems = state.items.filter((it) => it.group === targetGroup);
+      if (linkedItems.length > 0) {
+        openDeleteGroupModal(targetGroup, linkedItems.length);
+        return;
+      }
       if (!confirm(t("confirmDeleteGroup"))) return;
       try {
         const updated = { ...state.taxonomy.groups };
-        delete updated[btn.dataset.g];
+        delete updated[targetGroup];
         await saveTaxonomy(updated);
       } catch (err) {
         showToast(err.message || t("toastActionError"), true);
@@ -1910,6 +2022,188 @@ function renderGroupsManager() {
       }
     });
   });
+}
+
+function openDeleteGroupModal(groupName, itemCount) {
+  state.pendingDeleteGroup = groupName;
+  const remaining = Object.keys(state.taxonomy.groups || {}).filter((k) => k !== groupName);
+  document.getElementById("del-group-summary").textContent = `"${groupName}" — ${itemCount} ${t("itemsWord")}`;
+  const sel = document.getElementById("del-group-target-select");
+  sel.innerHTML = remaining.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+  document.getElementById("del-group-target-wrap").classList.toggle("hidden", remaining.length === 0);
+  document.getElementById("del-group-move-items-btn").classList.toggle("hidden", remaining.length === 0);
+  document.getElementById("delete-group-modal").classList.remove("hidden");
+}
+
+async function deleteCollectionDocsChunked(docRefs) {
+  const CHUNK = 450;
+  for (let i = 0; i < docRefs.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    for (const ref of docRefs.slice(i, i + CHUNK)) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+async function executeDeleteGroup(mode) {
+  const groupName = state.pendingDeleteGroup;
+  if (!groupName || !state.user) return;
+  const uid = state.user.uid;
+  const btnDel = document.getElementById("del-group-and-items-btn");
+  const btnMove = document.getElementById("del-group-move-items-btn");
+  btnDel.disabled = true;
+  btnMove.disabled = true;
+
+  try {
+    const linked = state.items.filter((it) => it.group === groupName);
+    if (mode === "delete_items") {
+      const refs = linked.map((it) => doc(db, `stores/${uid}/items/${it.id}`));
+      await deleteCollectionDocsChunked(refs);
+      linked.forEach((it) => delete state.cart[it.id]);
+    } else if (mode === "move_items") {
+      const targetGroup = document.getElementById("del-group-target-select").value;
+      if (!targetGroup) return;
+      const CHUNK = 450;
+      for (let i = 0; i < linked.length; i += CHUNK) {
+        const batch = writeBatch(db);
+        for (const it of linked.slice(i, i + CHUNK)) {
+          batch.update(doc(db, `stores/${uid}/items/${it.id}`), {
+            group: targetGroup,
+            subgroup: "",
+            updatedAt: serverTimestamp()
+          });
+        }
+        await batch.commit();
+      }
+    }
+
+    const updatedGroups = { ...state.taxonomy.groups };
+    delete updatedGroups[groupName];
+    await saveTaxonomy(updatedGroups);
+
+    state.pendingDeleteGroup = null;
+    document.getElementById("delete-group-modal").classList.add("hidden");
+    showToast(mode === "delete_items" ? t("toastGroupAndItemsDeleted") : t("toastGroupMovedDeleted"));
+  } catch (err) {
+    console.error("Delete group error:", err);
+    showToast(err.message || t("toastActionError"), true);
+  } finally {
+    btnDel.disabled = false;
+    btnMove.disabled = false;
+  }
+}
+
+async function deleteAllOrphanedItems() {
+  if (!state.user) return;
+  const orphans = getOrphanedItems();
+  if (!orphans.length) return;
+  try {
+    const uid = state.user.uid;
+    await deleteCollectionDocsChunked(orphans.map((it) => doc(db, `stores/${uid}/items/${it.id}`)));
+    orphans.forEach((it) => delete state.cart[it.id]);
+    showToast(t("toastOrphanCleaned"));
+  } catch (err) {
+    showToast(err.message || t("toastActionError"), true);
+  }
+}
+
+async function restoreOrphanedGroups() {
+  if (!state.user) return;
+  const orphans = getOrphanedItems();
+  if (!orphans.length) return;
+  try {
+    const updated = structuredClone(state.taxonomy.groups || {});
+    for (const it of orphans) {
+      if (!updated[it.group]) updated[it.group] = [];
+      if (it.subgroup && !updated[it.group].includes(it.subgroup)) {
+        updated[it.group].push(it.subgroup);
+      }
+    }
+    await saveTaxonomy(updated);
+    showToast(t("toastOrphanRestored"));
+  } catch (err) {
+    showToast(err.message || t("toastActionError"), true);
+  }
+}
+
+// ---------- DANGER ZONE: CLEAR ALL INVENTORY & FULL STORE RESET ----------
+function openDangerConfirmModal(actionType) {
+  state.dangerAction = actionType;
+  const isReset = actionType === "reset_store";
+  const phrase = isReset ? "RESET STORE" : "DELETE INVENTORY";
+
+  document.getElementById("danger-modal-title").textContent = isReset ? t("resetStoreWarnTitle") : t("clearInvWarnTitle");
+  document.getElementById("danger-modal-body").textContent = isReset ? t("resetStoreWarnBody") : t("clearInvWarnBody");
+  document.getElementById("danger-modal-stats").textContent = isReset
+    ? `${state.items.length} ${t("itemsWord")} + ALL Bills & Daily Reports`
+    : `${state.items.length} ${t("itemsWord")}`;
+  document.getElementById("danger-phrase-display").textContent = phrase;
+
+  const inp = document.getElementById("danger-confirm-input");
+  inp.value = "";
+  inp.placeholder = phrase;
+  document.getElementById("danger-execute-btn").disabled = true;
+  document.getElementById("danger-confirm-modal").classList.remove("hidden");
+  setTimeout(() => inp.focus(), 60);
+}
+
+async function executeDangerAction() {
+  if (!state.user || !state.dangerAction) return;
+  const isReset = state.dangerAction === "reset_store";
+  const expected = isReset ? "RESET STORE" : "DELETE INVENTORY";
+  const typed = document.getElementById("danger-confirm-input").value.trim().toUpperCase();
+  if (typed !== expected) return;
+
+  const btn = document.getElementById("danger-execute-btn");
+  btn.disabled = true;
+  btn.textContent = t("pleaseWait");
+
+  try {
+    const uid = state.user.uid;
+    if (isReset) {
+      const [itemsSnap, salesSnap, reportsSnap] = await Promise.all([
+        getDocs(collection(db, `stores/${uid}/items`)),
+        getDocs(collection(db, `stores/${uid}/sales`)),
+        getDocs(collection(db, `stores/${uid}/dailyReports`))
+      ]);
+      const allRefs = [
+        ...itemsSnap.docs.map((d) => d.ref),
+        ...salesSnap.docs.map((d) => d.ref),
+        ...reportsSnap.docs.map((d) => d.ref)
+      ];
+      await deleteCollectionDocsChunked(allRefs);
+
+      const preset = getPreset(state.profile?.shopType);
+      const resetBatch = writeBatch(db);
+      resetBatch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: preset.groups });
+      resetBatch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), { nextInvoiceNo: 1001 }, { merge: true });
+      await resetBatch.commit();
+
+      state.cart = {};
+      state.editingSale = null;
+      state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
+      updateEditingBannerUI();
+      await loadReportData();
+      showToast(t("toastStoreResetDone"));
+    } else {
+      const itemsSnap = await getDocs(collection(db, `stores/${uid}/items`));
+      await deleteCollectionDocsChunked(itemsSnap.docs.map((d) => d.ref));
+      state.cart = {};
+      state.editingSale = null;
+      updateEditingBannerUI();
+      showToast(t("toastInventoryCleared"));
+    }
+
+    state.dangerAction = null;
+    document.getElementById("danger-confirm-modal").classList.add("hidden");
+  } catch (err) {
+    console.error("Danger action failed:", err);
+    showToast(err.message || t("toastActionError"), true);
+  } finally {
+    btn.textContent = t("confirmDangerBtn");
+    btn.disabled = true;
+  }
 }
 
 async function saveTaxonomy(groupsObj) {
@@ -2278,13 +2572,15 @@ function openRestockModal(itemId) {
 function populateInvoiceForm() {
   const c = state.invoiceConfig;
   const tg = c.toggles || {};
-  document.getElementById("inv-shop-name").value = c.shopName || state.profile?.shopName || "";
+  document.getElementById("inv-shop-name").value = getActiveShopName();
   document.getElementById("inv-tagline").value = c.tagline || "";
   document.getElementById("inv-address").value = c.address || "";
   document.getElementById("inv-phone").value = c.phone || "";
   document.getElementById("inv-gstin").value = c.gstin || "";
   document.getElementById("inv-upi").value = c.upiId || "";
-  document.getElementById("inv-prefix").value = c.prefix || "INV-";
+  const invMode = c.invoiceNoMode || "smart";
+  document.getElementById("inv-no-mode").value = invMode;
+  document.getElementById("inv-prefix").value = invMode === "smart" && (c.prefix === "INV-" || !c.prefix) ? "" : (c.prefix || "");
   document.getElementById("inv-next-no").value = c.nextInvoiceNo || 1001;
   document.getElementById("inv-disc-presets").value = parseDiscountPresets(c.discountPresets).join(", ");
   document.getElementById("inv-footer").value = c.footerNote || "";
@@ -2301,6 +2597,8 @@ function populateInvoiceForm() {
 }
 
 function readInvoiceForm() {
+  const invNoMode = document.getElementById("inv-no-mode").value === "sequential" ? "sequential" : "smart";
+  const rawPrefix = document.getElementById("inv-prefix").value.trim();
   return {
     shopName: document.getElementById("inv-shop-name").value.trim(),
     tagline: document.getElementById("inv-tagline").value.trim(),
@@ -2308,7 +2606,8 @@ function readInvoiceForm() {
     phone: document.getElementById("inv-phone").value.trim(),
     gstin: document.getElementById("inv-gstin").value.trim(),
     upiId: document.getElementById("inv-upi").value.trim(),
-    prefix: document.getElementById("inv-prefix").value.trim() || "INV-",
+    invoiceNoMode: invNoMode,
+    prefix: invNoMode === "sequential" ? (rawPrefix || "INV-") : rawPrefix,
     nextInvoiceNo: Math.max(1, Math.floor(Number(document.getElementById("inv-next-no").value || 1001))),
     discountPresets: parseDiscountPresets(document.getElementById("inv-disc-presets").value),
     footerNote: document.getElementById("inv-footer").value.trim(),
@@ -2328,7 +2627,7 @@ function readInvoiceForm() {
 
 function getSampleSale(cfg) {
   return {
-    invoiceNo: `${cfg.prefix || "INV-"}${cfg.nextInvoiceNo || 1001}`,
+    invoiceNo: generateSmartInvoiceNo(cfg, new Date()),
     displayTime: new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
     createdAtMs: Date.now(),
     customerName: "Rahul Verma",
@@ -2351,6 +2650,13 @@ function getSampleSale(cfg) {
 
 function renderLiveInvoicePreview() {
   const cfg = readInvoiceForm();
+  const isSeq = cfg.invoiceNoMode === "sequential";
+  const nextWrap = document.getElementById("inv-next-no-wrap");
+  if (nextWrap) nextWrap.style.opacity = isSeq ? "1" : "0.45";
+  const nextInp = document.getElementById("inv-next-no");
+  if (nextInp) nextInp.disabled = !isSeq;
+  const pill = document.getElementById("smart-inv-preview-pill");
+  if (pill) pill.textContent = generateSmartInvoiceNo(cfg, new Date());
   document.getElementById("invoice-live-preview").innerHTML = buildInvoiceHTML(getSampleSale(cfg), cfg);
 }
 
@@ -2378,7 +2684,7 @@ async function maybePersistModalWaPhone(rawPhone) {
   }
 }
 
-// ---------- CSV BACKUP ----------
+// ---------- RICH EXCEL-READY CSV BACKUPS ----------
 function downloadCSV(filename, rows) {
   const csv = rows
     .map((r) => r.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
@@ -2394,8 +2700,98 @@ function downloadCSV(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
 
+function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr) {
+  const s = summary || aggregateSalesSummary(salesArr);
+  const totalMrp = round2(salesArr.reduce((acc, x) => acc + safeMoney(x.subtotal ?? x.total), 0));
+  const hasUdhaar = salesArr.some((x) => normalizePayMode(x.paymentMode) === "Udhaar");
+  const exportedAt = new Date().toLocaleString("en-IN");
+
+  // Aggregate Item-wise Sales across the selected Day or Month
+  const itemAgg = {};
+  for (const bill of salesArr) {
+    for (const it of bill.items || []) {
+      const key = `${it.name || "Item"}__${it.unit || "pcs"}`;
+      if (!itemAgg[key]) {
+        itemAgg[key] = {
+          name: it.name || "Item",
+          unit: it.unit || "pcs",
+          qty: 0,
+          grossMrp: 0,
+          disc: 0,
+          net: 0,
+          profit: 0
+        };
+      }
+      const q = round2(it.qty || 0);
+      const mrpLine = safeMoney(it.lineMrp ?? safeMoney(it.mrp ?? it.price) * q);
+      const discLine = !bill.overrideItemDiscounts ? safeMoney(it.discountAmount || 0) : 0;
+      const netLine = safeMoney(it.lineTotal ?? Math.max(0, mrpLine - discLine));
+      itemAgg[key].qty = round2(itemAgg[key].qty + q);
+      itemAgg[key].grossMrp = round2(itemAgg[key].grossMrp + mrpLine);
+      itemAgg[key].disc = round2(itemAgg[key].disc + discLine);
+      itemAgg[key].net = round2(itemAgg[key].net + netLine);
+      itemAgg[key].profit = round2(itemAgg[key].profit + round2(it.lineProfit || 0));
+    }
+  }
+  const topItems = Object.values(itemAgg).sort((a, b) => b.net - a.net);
+
+  const rows = [
+    ["SARTHIPOS SALES REPORT SUMMARY"],
+    ["Store Name", shopName, "Period Type", periodMode === "month" ? "Monthly" : "Daily"],
+    ["Selected Period", periodLabel, "Exported At", exportedAt],
+    ["Total Bills", s.orders, "Total Units Sold", s.unitsSold],
+    ["Gross MRP Total (Rs)", totalMrp, "Total Discount (Rs)", s.totalDiscount],
+    ["Net Sales Total (Rs)", s.revenue, "Est. Profit (Rs)", s.hasCostData ? s.profit : "N/A"],
+    ["Cash (Rs)", s.cash, "UPI (Rs)", s.upi],
+    ["Card (Rs)", s.card, "Pending Udhaar (Rs)", s.udhaar],
+    [],
+    ["SECTION 1: BILL-BY-BILL LEDGER"],
+    [
+      "S.No", "Invoice No", "Date", "Date & Time", "Customer Name", "WhatsApp No",
+      "Payment Mode", "Payment Status", "Item Lines", "Total Units",
+      "Gross MRP (Rs)", "Item Discount (Rs)", "Bill Discount (Rs)", "Total Discount (Rs)",
+      "Net Payable (Rs)", "Est. Profit (Rs)", "Edited", "Items Detail"
+    ],
+    ...salesArr.map((bill, idx) => {
+      const mode = normalizePayMode(bill.paymentMode);
+      const status = mode === "Udhaar" ? "UDHAAR DUE" : (bill.udhaarSettled ? `Paid (Settled via ${bill.settledVia || mode})` : "Paid");
+      const units = round2((bill.items || []).reduce((acc, x) => acc + round2(x.qty), 0));
+      return [
+        idx + 1,
+        bill.invoiceNo || "",
+        bill.date || "",
+        bill.displayTime || bill.date || "",
+        bill.customerName || "Walk-in",
+        bill.customerPhone || "",
+        mode,
+        status,
+        (bill.items || []).length,
+        units,
+        safeMoney(bill.subtotal ?? bill.total),
+        safeMoney(bill.itemDiscountTotal || 0),
+        safeMoney(bill.billDiscountAmount || 0),
+        safeMoney(bill.totalDiscount || 0),
+        safeMoney(bill.total),
+        safeMoney(bill.totalCost) > 0 ? round2(bill.totalProfit || 0) : "",
+        bill.isEdited ? "Yes" : "No",
+        (bill.items || []).map((x) => `${x.name} (${x.qty} ${x.unit || "pcs"} @ Rs.${x.mrp ?? x.price})`).join(" | ")
+      ];
+    }),
+    [],
+    ["SECTION 2: ITEM-WISE SALES BREAKDOWN (TOP SELLING FIRST)"],
+    ["S.No", "Item Name", "Unit", "Total Qty Sold", "Gross MRP (Rs)", "Item Discount (Rs)", "Net Item Sales (Rs)", "Est. Profit (Rs)"],
+    ...topItems.map((it, idx) => [
+      idx + 1, it.name, it.unit, it.qty, it.grossMrp, it.disc, it.net, it.profit || ""
+    ])
+  ];
+
+  const tag = `${periodMode === "month" ? "MonthlySales" : "DailySales"}-${periodLabel}${hasUdhaar ? "_WithUDHAAR" : ""}`;
+  downloadCSV(buildStampedFilename(shopName, tag, "csv"), rows);
+  showToast(t("toastSalesCsvDownloaded"));
+}
+
 // ---------- NAVIGATION, FULL BACK BUTTON & DOUBLE-BACK-TO-EXIT ----------
-const BACK_MODAL_IDS = ["help-modal", "invoice-modal", "settle-modal", "restock-modal", "misc-modal", "item-modal"];
+const BACK_MODAL_IDS = ["danger-confirm-modal", "delete-group-modal", "help-modal", "invoice-modal", "settle-modal", "restock-modal", "misc-modal", "item-modal"];
 
 function updateTopBackButton() {
   const btn = document.getElementById("top-back-btn");
@@ -2416,6 +2812,7 @@ function switchView(viewName, fromBack = false) {
   state.backExitArmedUntil = 0;
   closeMobileCart();
   closeDisplayPopover();
+  closeHelpPopover();
   document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
   document.getElementById(`view-${viewName}`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
@@ -2468,7 +2865,12 @@ function initBackButtonSupport() {
 }
 
 function handleBackNavigation(isInAppButton = false) {
-  // 1. Display Popover
+  // 1. Display or Help? Popovers
+  const helpPop = document.getElementById("help-popover");
+  if (helpPop && !helpPop.classList.contains("hidden")) {
+    closeHelpPopover();
+    return true;
+  }
   const dispPop = document.getElementById("display-popover");
   if (dispPop && !dispPop.classList.contains("hidden")) {
     closeDisplayPopover();
@@ -2514,7 +2916,9 @@ function openMobileCart() {
   const panel = document.getElementById("pos-cart-panel");
   panel.classList.remove("mobile-sheet-hidden");
   panel.classList.add("mobile-sheet-open");
+  panel.scrollTop = 0;
   document.getElementById("mobile-cart-backdrop").classList.remove("hidden");
+  document.body.classList.add("sheet-open");
 }
 
 function closeMobileCart() {
@@ -2522,6 +2926,7 @@ function closeMobileCart() {
   panel.classList.add("mobile-sheet-hidden");
   panel.classList.remove("mobile-sheet-open");
   document.getElementById("mobile-cart-backdrop").classList.add("hidden");
+  document.body.classList.remove("sheet-open");
 }
 
 function renderAllViews() {
@@ -2566,9 +2971,34 @@ async function loadAdminShopsDirectory() {
 
   try {
     const snap = await getDocs(collection(db, "stores"));
-    state.admin.shops = snap.docs
-      .map((d) => ({ uid: d.id, ...d.data() }))
-      .sort((a, b) => (a.shopName || "").localeCompare(b.shopName || ""));
+    const rawShops = snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+
+    // Resolve authentic shopName from meta/invoiceConfig or meta/profile for any shop
+    // whose directory doc was previously stamped with placeholder "SarthiPOS Store"
+    const resolvedShops = await Promise.all(
+      rawShops.map(async (s) => {
+        const curName = String(s.shopName || "").trim();
+        if (curName && curName !== "SarthiPOS Store") return s;
+        try {
+          const [invSnap, profSnap] = await Promise.all([
+            getDoc(doc(db, `stores/${s.uid}/meta/invoiceConfig`)),
+            getDoc(doc(db, `stores/${s.uid}/meta/profile`))
+          ]);
+          const invName = invSnap.exists() ? String(invSnap.data().shopName || "").trim() : "";
+          const profName = profSnap.exists() ? String(profSnap.data().shopName || "").trim() : "";
+          const bestName =
+            (invName && invName !== "SarthiPOS Store" ? invName : "") ||
+            (profName && profName !== "SarthiPOS Store" ? profName : "") ||
+            curName ||
+            "Unnamed Store";
+          return { ...s, shopName: bestName };
+        } catch {
+          return s;
+        }
+      })
+    );
+
+    state.admin.shops = resolvedShops.sort((a, b) => (a.shopName || "").localeCompare(b.shopName || ""));
     renderAdminShopsGrid();
   } catch (err) {
     console.error("Superadmin list error:", err);
@@ -2884,7 +3314,20 @@ function wireEvents() {
   document.getElementById("lang-toggle-btn").addEventListener("click", toggleLang);
   document.getElementById("auth-lang-btn").addEventListener("click", toggleLang);
 
-  // Help (?) buttons on all tabs
+  // Top-Right Help? Support Popover + Contextual Guide Tabs
+  document.getElementById("help-menu-btn").addEventListener("click", toggleHelpPopover);
+  document.getElementById("auth-help-menu-btn").addEventListener("click", toggleHelpPopover);
+  document.getElementById("close-help-popover").addEventListener("click", closeHelpPopover);
+  document.getElementById("help-popover-backdrop").addEventListener("click", closeHelpPopover);
+  document.getElementById("support-whatsapp-btn").addEventListener("click", openSupportWhatsApp);
+  document.getElementById("support-guide-btn").addEventListener("click", () => {
+    openHelpModal(state.user ? state.currentView : "home");
+  });
+  document.querySelectorAll(".guide-tab-pill").forEach((btn) => {
+    btn.addEventListener("click", () => openHelpModal(btn.dataset.guideTab));
+  });
+
+  // Inline (?) buttons on all tabs
   document.querySelectorAll(".help-btn").forEach((btn) => {
     btn.addEventListener("click", () => openHelpModal(btn.dataset.help));
   });
@@ -3014,7 +3457,7 @@ function wireEvents() {
       if (el) el.value = "";
     });
     document.getElementById("home-low-stock-chip")?.classList.remove("active");
-    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "google-setup-modal"].forEach((id) => {
+    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal", "google-setup-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     state.admin.shops = [];
@@ -3034,6 +3477,8 @@ function wireEvents() {
     }
     document.getElementById("module-preview-box")?.classList.add("hidden");
     closeDisplayPopover();
+    closeHelpPopover();
+    state.invoiceConfigLoaded = false;
     closeAdminStoreInspector();
     updateEditingBannerUI();
     syncPosPaymentPills();
@@ -3046,7 +3491,7 @@ function wireEvents() {
     await signOut(auth);
   });
 
-  ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal"].forEach((id) => {
+  ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal"].forEach((id) => {
     const backdrop = document.getElementById(id);
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) backdrop.classList.add("hidden");
@@ -3055,11 +3500,12 @@ function wireEvents() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal"].forEach((id) => {
+    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     closeMobileCart();
     closeDisplayPopover();
+    closeHelpPopover();
   });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -3323,20 +3769,34 @@ function wireEvents() {
     downloadCSV(buildStampedFilename(getActiveShopName(), "Inventory", "csv"), rows);
   });
 
-  document.getElementById("export-sales-csv-btn").addEventListener("click", () => {
+  const triggerStoreSalesCsv = () => {
     const periodLabel = state.reportMode === "month" ? state.reportMonth : state.reportDate;
-    const hasUdhaar = state.sales.some((s) => normalizePayMode(s.paymentMode) === "Udhaar");
-    const rows = [
-      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "EstProfit", "Items"],
-      ...state.sales.map((s) => [
-        s.invoiceNo, s.date, s.displayTime, s.customerName || "", s.customerPhone || "",
-        s.paymentMode, s.subtotal ?? s.total, s.totalDiscount ?? 0, s.total, s.totalProfit ?? 0,
-        (s.items || []).map((x) => `${x.name} x${x.qty} (MRP:${x.mrp ?? x.price})`).join(" | ")
-      ])
-    ];
-    const tag = `Sales-${periodLabel}${hasUdhaar ? "_WithUDHAAR" : ""}`;
-    downloadCSV(buildStampedFilename(getActiveShopName(), tag, "csv"), rows);
+    exportRichSalesCSV(getActiveShopName(), state.reportMode, periodLabel, state.periodSummary, state.sales);
+  };
+  document.getElementById("export-sales-csv-btn").addEventListener("click", triggerStoreSalesCsv);
+  document.getElementById("home-export-sales-csv-btn").addEventListener("click", triggerStoreSalesCsv);
+
+  // Manage: Clear All Inventory + Delete Group Options + Orphan Cleanup
+  document.getElementById("clear-all-inventory-btn").addEventListener("click", () => {
+    if (state.items.length > 0) openDangerConfirmModal("clear_inventory");
   });
+  document.getElementById("reset-all-data-btn").addEventListener("click", () => openDangerConfirmModal("reset_store"));
+
+  document.getElementById("close-del-group-modal").addEventListener("click", () => document.getElementById("delete-group-modal").classList.add("hidden"));
+  document.getElementById("cancel-del-group-modal").addEventListener("click", () => document.getElementById("delete-group-modal").classList.add("hidden"));
+  document.getElementById("del-group-and-items-btn").addEventListener("click", () => executeDeleteGroup("delete_items"));
+  document.getElementById("del-group-move-items-btn").addEventListener("click", () => executeDeleteGroup("move_items"));
+  document.getElementById("delete-orphan-items-btn").addEventListener("click", deleteAllOrphanedItems);
+  document.getElementById("restore-orphan-groups-btn").addEventListener("click", restoreOrphanedGroups);
+
+  // Danger Written Confirmation Modal
+  document.getElementById("close-danger-modal").addEventListener("click", () => document.getElementById("danger-confirm-modal").classList.add("hidden"));
+  document.getElementById("cancel-danger-modal").addEventListener("click", () => document.getElementById("danger-confirm-modal").classList.add("hidden"));
+  document.getElementById("danger-confirm-input").addEventListener("input", (e) => {
+    const expected = state.dangerAction === "reset_store" ? "RESET STORE" : "DELETE INVENTORY";
+    document.getElementById("danger-execute-btn").disabled = e.target.value.trim().toUpperCase() !== expected;
+  });
+  document.getElementById("danger-execute-btn").addEventListener("click", executeDangerAction);
 
   // Settings: Store Type Switch (for empty stores)
   document.getElementById("apply-store-type-btn").addEventListener("click", async (e) => {
@@ -3554,15 +4014,7 @@ function wireEvents() {
     if (!state.admin.selectedUid) return;
     const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
     const periodLabel = state.admin.periodMode === "month" ? state.admin.month : state.admin.date;
-    const rows = [
-      ["InvoiceNo", "Date", "Time", "Customer", "Phone", "PaymentMode", "MarkedTotal_MRP", "TotalDiscount", "NetTotal", "EstProfit", "Items"],
-      ...state.admin.sales.map((s) => [
-        s.invoiceNo, s.date, s.displayTime, s.customerName || "", s.customerPhone || "",
-        s.paymentMode, s.subtotal ?? s.total, s.totalDiscount ?? 0, s.total, s.totalProfit ?? 0,
-        (s.items || []).map((x) => `${x.name} x${x.qty} (MRP:${x.mrp ?? x.price})`).join(" | ")
-      ])
-    ];
-    downloadCSV(buildStampedFilename(shopName, `Sales-${periodLabel}`, "csv"), rows);
+    exportRichSalesCSV(shopName, state.admin.periodMode, periodLabel, state.admin.periodSummary, state.admin.sales);
   });
 
   const handleAdminExportModule = () => {
@@ -3576,6 +4028,7 @@ function wireEvents() {
 
 // ---------- INIT ----------
 initDisplaySettings();
+initSupportContactLinks();
 setLang(getLang());
 renderShopPresetPicker();
 renderGooglePresetPicker();

@@ -40,6 +40,10 @@
           <button type="button" class="icon-btn" id="auth-display-btn" title="Display Settings">
             <span class="material-symbols-rounded">palette</span>
           </button>
+          <button type="button" class="help-top-btn" id="auth-help-menu-btn" title="Help & Support">
+            <span class="material-symbols-rounded" style="font-size:17px;">support_agent</span>
+            <span data-i18n="helpTopBtn">Help?</span>
+          </button>
         </div>
       </div>
 
@@ -131,6 +135,10 @@
           <button type="button" class="icon-btn" id="display-toggle-btn" title="Display Settings">
             <span class="material-symbols-rounded">palette</span>
           </button>
+          <button type="button" class="help-top-btn" id="help-menu-btn" title="Help & Support">
+            <span class="material-symbols-rounded" style="font-size:17px;">support_agent</span>
+            <span data-i18n="helpTopBtn">Help?</span>
+          </button>
           <button type="button" class="icon-btn" id="logout-btn" title="Logout">
             <span class="material-symbols-rounded">logout</span>
           </button>
@@ -155,6 +163,10 @@
               <button type="button" class="btn btn-tonal btn-sm" id="download-daily-report-pdf-btn">
                 <span class="material-symbols-rounded" style="font-size:18px;">picture_as_pdf</span>
                 <span data-i18n="downloadReportPdf">Report PDF</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" id="home-export-sales-csv-btn">
+                <span class="material-symbols-rounded" style="font-size:18px;">table_view</span>
+                <span data-i18n="exportSalesCsvShort">Sales CSV</span>
               </button>
             </div>
           </div>
@@ -250,7 +262,7 @@
 
             <div id="mobile-cart-backdrop" class="mobile-cart-backdrop hidden"></div>
             <aside id="pos-cart-panel" class="cart-panel mobile-sheet-hidden">
-              <div class="section-head" style="margin-bottom:6px;">
+              <div class="section-head cart-sheet-header" style="margin-bottom:6px;">
                 <h3 class="section-title" style="font-size:1.08rem;" data-i18n="cartTitle">Current Bill</h3>
                 <button type="button" class="icon-btn mobile-only-close" id="close-mobile-cart-btn">
                   <span class="material-symbols-rounded">close</span>
@@ -355,6 +367,10 @@
                 <span class="material-symbols-rounded">table_view</span>
                 <span data-i18n="exportSalesCsv">Period Sales CSV</span>
               </button>
+              <button type="button" class="btn btn-danger btn-sm" id="clear-all-inventory-btn">
+                <span class="material-symbols-rounded" style="font-size:18px;">delete_sweep</span>
+                <span data-i18n="clearInventoryBtn">Clear All Inventory</span>
+              </button>
             </div>
           </div>
 
@@ -372,6 +388,13 @@
             <div style="display:flex;gap:8px;margin-bottom:14px;">
               <input type="text" id="new-group-input" data-i18n-placeholder="newGroupPlaceholder" placeholder="New Group Name" />
               <button type="button" class="btn btn-primary btn-sm" id="add-group-btn" style="white-space:nowrap;" data-i18n="addGroupBtn">Add Group</button>
+            </div>
+            <div id="orphan-items-banner" class="orphan-alert-box hidden">
+              <div id="orphan-items-text"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-danger btn-sm" id="delete-orphan-items-btn" data-i18n="deleteOrphanItemsBtn">Delete Orphaned Items</button>
+                <button type="button" class="btn btn-tonal btn-sm" id="restore-orphan-groups-btn" data-i18n="restoreOrphanGroupsBtn">Restore Group(s)</button>
+              </div>
             </div>
             <div id="groups-accordion"></div>
           </div>
@@ -464,16 +487,25 @@
                 <label for="inv-upi" data-i18n="invUpi">UPI ID</label>
                 <input type="text" id="inv-upi" placeholder="shop@upi" />
               </div>
+              <div class="field">
+                <label for="inv-no-mode" data-i18n="invNoModeLabel">Invoice Number Format</label>
+                <select id="inv-no-mode">
+                  <option value="smart" data-i18n="invModeSmart">Smart (Initials-DDMMYYYY-HHMMSS)</option>
+                  <option value="sequential" data-i18n="invModeSeq">Sequential (Prefix + Number)</option>
+                </select>
+                <div class="smart-inv-preview-pill" id="smart-inv-preview-pill">SP-18122026-203000</div>
+              </div>
               <div class="form-grid-2 keep-row">
                 <div class="field">
                   <label for="inv-prefix" data-i18n="invPrefix">Prefix</label>
-                  <input type="text" id="inv-prefix" placeholder="INV-" />
+                  <input type="text" id="inv-prefix" placeholder="Auto (e.g. GP)" />
                 </div>
-                <div class="field">
+                <div class="field" id="inv-next-no-wrap">
                   <label for="inv-next-no" data-i18n="invNextNo">Next No.</label>
                   <input type="number" id="inv-next-no" min="1" />
                 </div>
               </div>
+              <div class="field-hint" id="inv-initials-hint" style="margin:-8px 0 12px;" data-i18n="invInitialsHint">Leave blank to auto-use Shop Name initials (e.g. GP-18122026-193014)</div>
               <div class="field">
                 <label for="inv-disc-presets" data-i18n="invDiscPresets">Quick Preset Discount % Buttons (comma separated)</label>
                 <input type="text" id="inv-disc-presets" placeholder="0, 5, 10, 15, 20" />
@@ -520,6 +552,20 @@
             <div class="panel-card">
               <h3 class="section-title" style="font-size:1rem;margin-bottom:12px;" data-i18n="livePreviewTitle">Live Invoice Preview</h3>
               <div id="invoice-live-preview"></div>
+            </div>
+          </div>
+
+          <!-- DANGER ZONE: CLEAR ALL DATA (RESET STORE) -->
+          <div class="panel-card danger-zone-card" style="margin-top:18px;">
+            <div class="section-head" style="margin-bottom:6px;">
+              <div>
+                <h3 class="section-title" style="font-size:1.05rem;color:var(--md-error);" data-i18n="dangerZoneTitle">Danger Zone — Reset Store</h3>
+                <p style="font-size:0.84rem;color:var(--md-on-surface-variant);margin-top:3px;" data-i18n="dangerZoneSub">Permanently wipe inventory, bills, and reports. Download CSV/Module backups first.</p>
+              </div>
+              <button type="button" class="btn btn-danger" id="reset-all-data-btn">
+                <span class="material-symbols-rounded" style="font-size:18px;">restart_alt</span>
+                <span data-i18n="resetStoreBtn">Clear All Data (Reset)</span>
+              </button>
             </div>
           </div>
         </section>
@@ -881,6 +927,13 @@
         <h3 class="section-title" id="help-modal-title">Help</h3>
         <button type="button" class="icon-btn" id="close-help-modal"><span class="material-symbols-rounded">close</span></button>
       </div>
+      <div id="guide-tabs-bar" class="guide-tabs-bar">
+        <button type="button" class="chip guide-tab-pill" data-guide-tab="home" data-i18n="navHome">Home</button>
+        <button type="button" class="chip guide-tab-pill" data-guide-tab="pos" data-i18n="navPos">POS</button>
+        <button type="button" class="chip guide-tab-pill" data-guide-tab="manage" data-i18n="navManage">Manage</button>
+        <button type="button" class="chip guide-tab-pill" data-guide-tab="settings" data-i18n="navSettings">Settings</button>
+        <button type="button" class="chip guide-tab-pill hidden" id="guide-tab-admin" data-guide-tab="admin" data-i18n="navAdmin">Admin</button>
+      </div>
       <ul id="help-modal-list" class="help-list"></ul>
       <div class="modal-actions">
         <button type="button" class="btn btn-primary btn-full" id="ok-help-modal" data-i18n="closeBtn">Close</button>
@@ -910,6 +963,78 @@
           <button type="submit" class="btn btn-primary btn-full" id="google-setup-submit" data-i18n="startStoreBtn">Start My Store</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DELETE GROUP WITH ITEMS -->
+  <div id="delete-group-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-head">
+        <h3 class="section-title" data-i18n="delGroupModalTitle">Delete Group</h3>
+        <button type="button" class="icon-btn" id="close-del-group-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <p id="del-group-summary" style="font-weight:800;margin-bottom:6px;"></p>
+      <p style="font-size:0.86rem;color:var(--md-on-surface-variant);margin-bottom:14px;" data-i18n="delGroupHasItemsDesc">This group currently has items linked to it. Choose how to handle them:</p>
+      <div class="field" id="del-group-target-wrap">
+        <label for="del-group-target-select" data-i18n="delGroupTargetLabel">Move items into:</label>
+        <select id="del-group-target-select"></select>
+      </div>
+      <div class="modal-actions" style="flex-direction:column;align-items:stretch;">
+        <button type="button" class="btn btn-danger btn-full" id="del-group-and-items-btn" data-i18n="delGroupAndItemsBtn">Delete Group & All Its Items</button>
+        <button type="button" class="btn btn-tonal btn-full" id="del-group-move-items-btn" data-i18n="delGroupMoveItemsBtn">Move Items to Another Group & Delete</button>
+        <button type="button" class="btn btn-outline btn-full" id="cancel-del-group-modal" data-i18n="cancelBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: WRITTEN CONFIRMATION FOR CLEAR INVENTORY / FULL STORE RESET -->
+  <div id="danger-confirm-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:450px;">
+      <div class="modal-head">
+        <h3 class="section-title" id="danger-modal-title" style="color:var(--md-error);">Confirm Action</h3>
+        <button type="button" class="icon-btn" id="close-danger-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <p id="danger-modal-body" style="font-size:0.9rem;line-height:1.48;margin-bottom:10px;"></p>
+      <div id="danger-modal-stats" style="font-size:0.86rem;font-weight:800;color:var(--md-error);margin-bottom:10px;"></div>
+      <label for="danger-confirm-input" style="display:block;font-size:0.84rem;font-weight:700;color:var(--md-on-surface-variant);" data-i18n="typeToConfirmLabel">Type the exact phrase below to confirm:</label>
+      <div class="danger-phrase-box" id="danger-phrase-display">DELETE INVENTORY</div>
+      <div class="field">
+        <input type="text" id="danger-confirm-input" autocomplete="off" spellcheck="false" />
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger" id="danger-execute-btn" disabled data-i18n="confirmDangerBtn">Permanently Delete</button>
+        <button type="button" class="btn btn-outline" id="cancel-danger-modal" data-i18n="cancelBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- POPOVER: TOP-RIGHT HELP? SUPPORT CARD (CALL, WHATSAPP, EMAIL, VIEW GUIDE) -->
+  <div id="help-popover-backdrop" class="display-popover-backdrop hidden"></div>
+  <div id="help-popover" class="display-popover hidden" role="dialog" aria-label="Help and Support">
+    <div class="display-pop-head" style="margin-bottom:4px;">
+      <span data-i18n="supportCardTitle">Need Help?</span>
+      <button type="button" class="icon-btn" id="close-help-popover" style="width:32px;height:32px;">
+        <span class="material-symbols-rounded" style="font-size:18px;">close</span>
+      </button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--md-on-surface-variant);margin-bottom:6px;" data-i18n="supportCardSub">Reach us directly or read the step-by-step guide.</p>
+    <div class="support-grid">
+      <a class="support-action-btn" id="support-call-link" href="tel:+919999999999">
+        <span class="material-symbols-rounded">call</span>
+        <span data-i18n="supportCallBtn">Call</span>
+      </a>
+      <button type="button" class="support-action-btn wa-accent" id="support-whatsapp-btn">
+        <span class="material-symbols-rounded">chat</span>
+        <span data-i18n="supportWhatsappBtn">WhatsApp</span>
+      </button>
+      <a class="support-action-btn" id="support-email-link" href="mailto:support@sarthipos.in">
+        <span class="material-symbols-rounded">mail</span>
+        <span data-i18n="supportEmailBtn">Email</span>
+      </a>
+      <button type="button" class="support-action-btn" id="support-guide-btn">
+        <span class="material-symbols-rounded">menu_book</span>
+        <span data-i18n="supportGuideBtn">View Guide</span>
+      </button>
     </div>
   </div>
 
