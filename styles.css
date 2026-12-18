@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v7) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v8) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -296,6 +296,7 @@ input[type="password"],
 input[type="number"],
 input[type="tel"],
 input[type="date"],
+input[type="month"],
 select,
 textarea {
   width: 100%;
@@ -443,7 +444,8 @@ input:focus, select:focus, textarea:focus {
   bottom: 0;
   left: 0;
   right: 0;
-  height: 70px;
+  min-height: 70px;
+  height: auto;
   background: var(--md-surface-card);
   border-top: 1px solid var(--md-outline-variant);
   display: flex;
@@ -1842,4 +1844,409 @@ input:focus, select:focus, textarea:focus {
 
 .btn-wa-text:hover {
   background: #054a42;
+}
+
+
+/* =========================================================
+   v8 DISPLAY SCALING (Small / Medium / Large) — ZERO BREAKAGE
+   ========================================================= */
+html[data-font="sm"] {
+  font-size: 14px;
+}
+html[data-font="md"] {
+  font-size: 16px;
+}
+html[data-font="lg"] {
+  font-size: 18px;
+}
+
+/* Global Readability Floor across all screens */
+body {
+  line-height: 1.42;
+}
+
+.field label {
+  font-size: 0.88rem;
+}
+
+input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="number"],
+input[type="tel"],
+input[type="date"],
+input[type="month"],
+select,
+textarea {
+  font-size: 1rem;
+}
+
+.nav-item {
+  font-size: 0.78rem;
+  padding: 6px 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nav-rail {
+  padding: 5px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+}
+
+.main-area {
+  padding-bottom: calc(96px + 1.2rem);
+}
+
+.shop-pill-brand {
+  font-size: 0.76rem;
+}
+
+.kpi-label {
+  font-size: 0.86rem;
+}
+
+.kpi-sub {
+  font-size: 0.84rem;
+}
+
+.pay-split-row {
+  font-size: 0.88rem;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  font-size: 0.88rem;
+  padding: 8px 14px;
+}
+
+.item-name {
+  font-size: 1.02rem;
+}
+
+.item-price {
+  font-size: 1.1rem;
+}
+
+.mini-tag {
+  font-size: 0.78rem;
+  padding: 3px 9px;
+}
+
+.stock-pill {
+  font-size: 0.82rem;
+  padding: 5px 11px;
+}
+
+.btn-sm {
+  padding: 8px 14px;
+  font-size: 0.86rem;
+}
+
+/* Top-bar Back Button */
+.top-back-btn {
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+/* Display / Appearance Popover (Theme + Font Size) */
+.display-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: transparent;
+}
+
+.display-popover {
+  position: fixed;
+  top: 64px;
+  right: 14px;
+  width: min(310px, calc(100vw - 24px));
+  background: var(--md-surface-card);
+  border: 1.5px solid var(--md-outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-md);
+  z-index: 80;
+  animation: popIn 0.22s var(--spring);
+}
+
+.display-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-weight: 800;
+  font-size: 0.96rem;
+}
+
+.display-pop-group {
+  margin-bottom: 12px;
+}
+
+.display-pop-group:last-child {
+  margin-bottom: 0;
+}
+
+.display-pop-label {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--md-on-surface-variant);
+  margin-bottom: 6px;
+}
+
+.display-seg {
+  display: grid;
+  gap: 5px;
+  background: var(--md-surface-low);
+  padding: 4px;
+  border-radius: var(--radius-pill);
+}
+
+.display-seg.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.display-seg.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.display-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  padding: 8px 6px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: all 0.2s var(--spring);
+}
+
+.display-seg-btn.active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 3-Way WhatsApp App Preference Bar */
+.wa-pref-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.wa-pref-btn {
+  border: 1.5px solid var(--md-outline-variant);
+  background: var(--md-surface-card);
+  color: var(--md-on-surface-variant);
+  border-radius: var(--radius-pill);
+  padding: 8px 6px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.18s var(--spring);
+}
+
+.wa-pref-btn.active {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: var(--md-primary);
+}
+
+/* POS Cart Touch-Friendly Typography & em-scaled Controls */
+.stepper {
+  gap: 6px;
+  padding: 4px;
+}
+
+.step-btn {
+  width: 2em;
+  height: 2em;
+  min-width: 30px;
+  min-height: 30px;
+  font-size: 1rem;
+  display: grid;
+  place-items: center;
+}
+
+.cart-qty-input {
+  width: 3.6em !important;
+  min-width: 50px;
+  padding: 5px 4px !important;
+  font-size: 0.94rem !important;
+}
+
+.disc-mode-btn {
+  padding: 5px 10px;
+  font-size: 0.84rem;
+}
+
+.mini-disc-input {
+  width: 4.1em !important;
+  min-width: 62px;
+  padding: 5px 6px !important;
+  font-size: 0.92rem !important;
+}
+
+.preset-pct-btn {
+  padding: 5px 10px;
+  font-size: 0.82rem;
+}
+
+.cart-disc-row {
+  margin-top: 8px;
+}
+
+.cart-disc-controls {
+  gap: 6px;
+}
+
+.bill-disc-head {
+  font-size: 0.88rem;
+}
+
+.bill-disc-presets {
+  gap: 6px;
+  align-items: center;
+}
+
+.bill-disc-override {
+  font-size: 0.84rem;
+}
+
+.min-warn-chip,
+.double-disc-chip {
+  font-size: 0.82rem;
+  padding: 6px 10px;
+}
+
+.below-min-banner,
+.double-disc-banner,
+.udhaar-notice-box {
+  font-size: 0.86rem;
+}
+
+.cart-sub-row {
+  font-size: 0.88rem;
+}
+
+.pay-pill {
+  font-size: 0.88rem;
+  padding: 10px 6px;
+}
+
+.help-btn {
+  width: 1.9em;
+  height: 1.9em;
+  min-width: 30px;
+  min-height: 30px;
+  font-size: 0.88rem;
+}
+
+.cart-qty-badge {
+  min-width: 1.9em;
+  height: 1.9em;
+  font-size: 0.86rem;
+}
+
+/* =========================================================
+   MOBILE POS COMPACT ROW CARDS (1 Card / Row, Larger Text, Full Parity)
+   ========================================================= */
+@media (max-width: 839px) {
+  #pos-catalog-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+
+  #pos-catalog-grid .item-card.pos-tile {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px;
+    gap: 12px;
+    border-radius: 16px;
+  }
+
+  #pos-catalog-grid .pos-tile-main {
+    min-width: 0;
+    flex: 1;
+  }
+
+  #pos-catalog-grid .pos-tile-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  #pos-catalog-grid .item-name {
+    font-size: 1.04rem;
+  }
+
+  #pos-catalog-grid .item-price {
+    font-size: 1.12rem;
+  }
+
+  /* Full-scroll spacious mobile cart drawer */
+  .cart-panel.mobile-sheet-open {
+    left: 8px;
+    right: 8px;
+    bottom: 74px;
+    max-height: 84dvh;
+    padding: 16px 14px;
+  }
+
+  .cart-panel.mobile-sheet-open .cart-list {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .mobile-cart-fab {
+    font-size: 0.96rem;
+    padding: 14px 18px;
+  }
+}
+
+/* Desktop keeps clean vertical POS tiles */
+@media (min-width: 840px) {
+  #pos-catalog-grid .pos-tile-side {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .nav-rail {
+    height: 100vh;
+    width: 92px;
+  }
+  .nav-item {
+    flex: 0 0 auto;
+  }
+}
+
+/* Large-Font Safety on Narrow Phones (<= 400px) */
+@media (max-width: 400px) {
+  html[data-font="lg"] .kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .top-bar {
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+  }
 }

@@ -186,6 +186,11 @@ const state = {
   paymentMode: "Cash",
   editingSale: null, // Holds full original sale when editing a previous bill
   settleMode: "Cash",
+  currentView: "home",
+  navHistory: [],
+  backExitArmedUntil: 0,
+  allowExitOnce: false,
+  waPref: safeGetStorage("sarthipos_wa_pref", "ask"),
   activeInvoiceSale: null,
   activeInvoiceConfig: null,
   activeInvoiceIsAdminView: false,
@@ -385,25 +390,55 @@ function computeCartBreakdown() {
   };
 }
 
-// ---------- THEME, LANGUAGE & CONTEXTUAL HELP (?) ----------
-function initTheme() {
-  const saved = safeGetStorage("sarthipos_theme", "light");
-  applyTheme(saved);
+// ---------- DISPLAY (THEME + FONT SIZE), WHATSAPP PREF, LANGUAGE & HELP ----------
+function initDisplaySettings() {
+  const savedTheme = safeGetStorage("sarthipos_theme", "light");
+  const savedFont = safeGetStorage("sarthipos_font_size", "md");
+  applyTheme(savedTheme);
+  applyFontSize(savedFont);
+  syncWaPrefUI();
 }
 
 function applyTheme(theme) {
-  document.documentElement.setAttribute("data-theme", theme);
-  safeSetStorage("sarthipos_theme", theme);
-  const iconName = theme === "dark" ? "light_mode" : "dark_mode";
-  const topIcon = document.getElementById("theme-icon");
-  const authIcon = document.querySelector("#auth-theme-btn .material-symbols-rounded");
-  if (topIcon) topIcon.textContent = iconName;
-  if (authIcon) authIcon.textContent = iconName;
+  const clean = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", clean);
+  safeSetStorage("sarthipos_theme", clean);
+  document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.themePick === clean);
+  });
 }
 
-function toggleTheme() {
-  const current = document.documentElement.getAttribute("data-theme");
-  applyTheme(current === "dark" ? "light" : "dark");
+function applyFontSize(size) {
+  const clean = ["sm", "md", "lg"].includes(size) ? size : "md";
+  document.documentElement.setAttribute("data-font", clean);
+  safeSetStorage("sarthipos_font_size", clean);
+  document.querySelectorAll("[data-font-pick]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.fontPick === clean);
+  });
+}
+
+function toggleDisplayPopover() {
+  const pop = document.getElementById("display-popover");
+  const isHidden = pop.classList.contains("hidden");
+  pop.classList.toggle("hidden", !isHidden);
+  document.getElementById("display-popover-backdrop").classList.toggle("hidden", !isHidden);
+}
+
+function closeDisplayPopover() {
+  document.getElementById("display-popover")?.classList.add("hidden");
+  document.getElementById("display-popover-backdrop")?.classList.add("hidden");
+}
+
+function setWaPref(pref) {
+  state.waPref = ["ask", "whatsapp", "business"].includes(pref) ? pref : "ask";
+  safeSetStorage("sarthipos_wa_pref", state.waPref);
+  syncWaPrefUI();
+}
+
+function syncWaPrefUI() {
+  document.querySelectorAll(".wa-pref-btn[data-wa-pref]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.waPref === state.waPref);
+  });
 }
 
 function toggleLang() {
@@ -1156,7 +1191,7 @@ function renderPosCatalog() {
       return `
       <div class="item-card pos-tile ${inCartQty ? "in-cart" : ""} ${oos ? "oos" : ""}" data-id="${it.id}">
         ${inCartQty ? `<div class="cart-qty-badge ${state.lastTappedItemId === it.id ? "badge-bounce" : ""}">${inCartQty}</div>` : ""}
-        <div>
+        <div class="pos-tile-main">
           <div class="item-name">${esc(it.name)}</div>
           <div class="item-tags">
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
@@ -1164,7 +1199,7 @@ function renderPosCatalog() {
             ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
           </div>
         </div>
-        <div class="item-foot">
+        <div class="pos-tile-side">
           <div class="item-price">₹${Number(it.price).toFixed(2)}</div>
           ${stockBadgeHTML(it)}
         </div>
@@ -1363,11 +1398,11 @@ function renderCart() {
         <div class="cart-line">
           <div class="cart-line-top">
             <div style="min-width:0;flex:1;">
-              <div style="font-weight:700;font-size:0.9rem;display:flex;align-items:center;gap:5px;">
+              <div style="font-weight:800;font-size:0.98rem;display:flex;align-items:center;gap:6px;">
                 <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.name)}</span>
                 ${isMisc ? `<span class="mini-tag misc-tag">${esc(t("miscBadge"))}</span>` : ""}
               </div>
-              <div style="font-size:0.78rem;color:var(--md-on-surface-variant);">
+              <div style="font-size:0.86rem;color:var(--md-on-surface-variant);">
                 ₹${mrp.toFixed(2)} × ${qty} =
                 ${
                   discountAmount > 0.005
@@ -1385,7 +1420,7 @@ function renderCart() {
 
           <div class="cart-disc-row ${overridden ? "overridden" : ""}">
             <div class="cart-disc-controls">
-              <span style="font-size:0.72rem;font-weight:700;color:var(--md-on-surface-variant);">${esc(t("itemDiscLabel"))}:</span>
+              <span style="font-size:0.82rem;font-weight:700;color:var(--md-on-surface-variant);">${esc(t("itemDiscLabel"))}:</span>
               <div class="disc-mode-group">
                 <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "percent" ? "active" : ""}" data-id="${esc(cartKey)}" data-mode="percent">%</button>
                 <button type="button" class="disc-mode-btn item-disc-mode ${entry.discountType === "amount" ? "active" : ""}" data-id="${esc(cartKey)}" data-mode="amount">₹</button>
@@ -1397,7 +1432,7 @@ function renderCart() {
 
           ${
             overridden && round2(entry.discountVal) > 0
-              ? `<div style="font-size:0.71rem;color:var(--md-on-surface-variant);margin-top:4px;font-style:italic;">${esc(t("overriddenByBillDisc"))}</div>`
+              ? `<div style="font-size:0.8rem;color:var(--md-on-surface-variant);margin-top:4px;font-style:italic;">${esc(t("overriddenByBillDisc"))}</div>`
               : ""
           }
 
@@ -1896,23 +1931,31 @@ function validateShopModule(obj) {
   }
   if (!Object.keys(cleanGroups).length) return null;
 
+  const defaultGroup = Object.keys(cleanGroups)[0];
   const cleanItems = Array.isArray(obj.items)
     ? obj.items
         .filter((it) => it && String(it.name || "").trim())
-        .map((it) => ({
-          name: String(it.name).trim(),
-          group: String(it.group || Object.keys(cleanGroups)[0]).trim(),
-          subgroup: String(it.subgroup || "").trim(),
-          price: safeMoney(it.price),
-          costPrice: safeMoney(it.costPrice || 0),
-          minPrice: safeMoney(it.minPrice || 0),
-          autoDiscountType: ["percent", "amount"].includes(it.autoDiscountType) ? it.autoDiscountType : "none",
-          autoDiscountVal: safeMoney(it.autoDiscountVal || 0),
-          unit: String(it.unit || "pcs").trim(),
-          sizeTag: String(it.sizeTag || "").trim(),
-          stock: 0,
-          minStock: safeMoney(it.minStock ?? 5)
-        }))
+        .map((it) => {
+          const grp = String(it.group || defaultGroup).trim() || defaultGroup;
+          const sub = String(it.subgroup || "").trim();
+          // Auto-register any item group/subgroup not listed in mod.groups
+          if (!cleanGroups[grp]) cleanGroups[grp] = [];
+          if (sub && !cleanGroups[grp].includes(sub)) cleanGroups[grp].push(sub);
+          return {
+            name: String(it.name).trim(),
+            group: grp,
+            subgroup: sub,
+            price: safeMoney(it.price),
+            costPrice: safeMoney(it.costPrice || 0),
+            minPrice: safeMoney(it.minPrice || 0),
+            autoDiscountType: ["percent", "amount"].includes(it.autoDiscountType) ? it.autoDiscountType : "none",
+            autoDiscountVal: safeMoney(it.autoDiscountVal || 0),
+            unit: String(it.unit || "pcs").trim() || "pcs",
+            sizeTag: String(it.sizeTag || "").trim(),
+            stock: 0,
+            minStock: safeMoney(it.minStock ?? 5)
+          };
+        })
     : [];
 
   return {
@@ -1928,6 +1971,22 @@ function validateShopModule(obj) {
   };
 }
 
+function renderStagedModulePreview() {
+  const mod = state.stagedModule;
+  const box = document.getElementById("module-preview-box");
+  if (!mod) {
+    box?.classList.add("hidden");
+    return;
+  }
+  const lang = getLang();
+  const groupCount = Object.keys(mod.groups).length;
+  const subCount = Object.values(mod.groups).reduce((a, b) => a + b.length, 0);
+  document.getElementById("module-preview-name").textContent = `${t("modulePreviewTitle")}: ${mod.name[lang] || mod.name.en}`;
+  document.getElementById("module-preview-stats").textContent = `${groupCount} Groups • ${subCount} Subgroups • ${mod.items.length} ${t("itemsWord")}`;
+  document.getElementById("module-import-replace-btn").classList.toggle("hidden", state.items.length > 0);
+  box.classList.remove("hidden");
+}
+
 function stageModuleForPreview(rawObj) {
   const mod = validateShopModule(rawObj);
   if (!mod) {
@@ -1935,13 +1994,7 @@ function stageModuleForPreview(rawObj) {
     return;
   }
   state.stagedModule = mod;
-  const lang = getLang();
-  const groupCount = Object.keys(mod.groups).length;
-  const subCount = Object.values(mod.groups).reduce((a, b) => a + b.length, 0);
-  document.getElementById("module-preview-name").textContent = `${t("modulePreviewTitle")}: ${mod.name[lang] || mod.name.en}`;
-  document.getElementById("module-preview-stats").textContent = `${groupCount} Groups • ${subCount} Subgroups • ${mod.items.length} ${t("itemsWord")}`;
-  document.getElementById("module-import-replace-btn").classList.toggle("hidden", state.items.length > 0);
-  document.getElementById("module-preview-box").classList.remove("hidden");
+  renderStagedModulePreview();
 }
 
 async function applyStagedModule(mode) {
@@ -1954,36 +2007,52 @@ async function applyStagedModule(mode) {
   replaceBtn.disabled = true;
 
   try {
-    // 1. Merge or replace groups
-    const nextGroups = mode === "replace" && state.items.length === 0 ? {} : structuredClone(state.taxonomy.groups || {});
+    const isReplace = mode === "replace" && state.items.length === 0;
+    const nextGroups = isReplace ? {} : structuredClone(state.taxonomy.groups || {});
     for (const [g, subs] of Object.entries(mod.groups)) {
       nextGroups[g] = Array.from(new Set([...(nextGroups[g] || []), ...subs]));
     }
 
     const mergedUnits = Array.from(new Set([...(state.profile?.units || []), ...mod.units]));
-    const batch = writeBatch(db);
-    batch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: nextGroups });
-    batch.set(
+    const metaBatch = writeBatch(db);
+    metaBatch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: nextGroups });
+    metaBatch.set(
       doc(db, `stores/${uid}/meta/profile`),
       {
         units: mergedUnits,
         hasSizeTag: Boolean(state.profile?.hasSizeTag || mod.hasSizeTag),
         sizeOptions: mod.sizeOptions.length ? mod.sizeOptions : (state.profile?.sizeOptions || []),
-        customIcon: mode === "replace" ? mod.icon : (state.profile?.customIcon || "")
+        customIcon: isReplace ? mod.icon : (state.profile?.customIcon || "")
       },
       { merge: true }
     );
+    if (isReplace) {
+      metaBatch.set(doc(db, `stores/${uid}`), { customIcon: mod.icon, updatedAt: serverTimestamp() }, { merge: true });
+    }
+    await metaBatch.commit();
 
-    // 2. Add non-duplicate starter items (chunked if > 400)
-    const existingNames = new Set(state.items.map((i) => `${i.name}`.trim().toLowerCase()));
-    const newItems = mod.items.filter((it) => !existingNames.has(it.name.toLowerCase()));
+    // Deduplicate by name + sizeTag so readymade clothes size variants are preserved
+    const makeKey = (name, sizeTag) => `${String(name || "").trim().toLowerCase()}|${String(sizeTag || "").trim().toLowerCase()}`;
+    const existingKeys = new Set(state.items.map((i) => makeKey(i.name, i.sizeTag)));
+    const newItems = mod.items.filter((it) => {
+      const k = makeKey(it.name, it.sizeTag);
+      if (existingKeys.has(k)) return false;
+      existingKeys.add(k);
+      return true;
+    });
+
+    // Chunk item writes into sequential batches of 450 (no 420-item cutoff!)
     const itemsCol = collection(db, `stores/${uid}/items`);
-
-    for (const it of newItems.slice(0, 420)) {
-      batch.set(doc(itemsCol), { ...it, updatedAt: serverTimestamp() });
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < newItems.length; i += CHUNK_SIZE) {
+      const chunk = newItems.slice(i, i + CHUNK_SIZE);
+      const itemBatch = writeBatch(db);
+      for (const it of chunk) {
+        itemBatch.set(doc(itemsCol), { ...it, updatedAt: serverTimestamp() });
+      }
+      await itemBatch.commit();
     }
 
-    await batch.commit();
     state.stagedModule = null;
     document.getElementById("module-preview-box").classList.add("hidden");
     showToast(t("toastModuleImported"));
@@ -1996,20 +2065,20 @@ async function applyStagedModule(mode) {
   }
 }
 
-function exportCurrentStoreAsModule() {
-  const shopName = getActiveShopName();
-  const preset = getPreset(state.profile?.shopType);
+function exportStoreModuleJSON(shopName, profile, taxonomy, items) {
+  const cleanName = shopName || profile?.shopName || "SarthiPOS Store";
+  const preset = getPreset(profile?.shopType);
   const mod = {
     format: "sarthipos-module-v1",
-    id: shopName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "custom-shop",
-    icon: state.profile?.customIcon || preset.icon || "storefront",
-    name: { en: shopName, hi: shopName },
-    desc: { en: `Exported from ${shopName}`, hi: `${shopName} से एक्सपोर्ट किया गया मॉड्यूल` },
-    units: state.profile?.units || preset.units,
-    hasSizeTag: Boolean(state.profile?.hasSizeTag),
-    sizeOptions: state.profile?.sizeOptions || [],
-    groups: state.taxonomy?.groups || { General: ["Regular Items"] },
-    items: state.items.map((it) => ({
+    id: cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "custom-shop",
+    icon: profile?.customIcon || preset.icon || "storefront",
+    name: { en: cleanName, hi: cleanName },
+    desc: { en: `Exported from ${cleanName}`, hi: `${cleanName} से एक्सपोर्ट किया गया मॉड्यूल` },
+    units: profile?.units?.length ? profile.units : preset.units,
+    hasSizeTag: Boolean(profile?.hasSizeTag || preset.hasSizeTag),
+    sizeOptions: profile?.sizeOptions?.length ? profile.sizeOptions : preset.sizeOptions,
+    groups: taxonomy?.groups && Object.keys(taxonomy.groups).length ? taxonomy.groups : { General: ["Regular Items"] },
+    items: (items || []).map((it) => ({
       name: it.name,
       group: it.group,
       subgroup: it.subgroup || "",
@@ -2029,12 +2098,16 @@ function exportCurrentStoreAsModule() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = buildStampedFilename(shopName, "ShopModule", "json");
+  a.download = buildStampedFilename(cleanName, "ShopModule", "json");
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 3000);
   showToast(t("toastModuleExported"));
+}
+
+function exportCurrentStoreAsModule() {
+  exportStoreModuleJSON(getActiveShopName(), state.profile, state.taxonomy, state.items);
 }
 
 async function loadOnlineModulesCatalog() {
@@ -2058,8 +2131,8 @@ async function loadOnlineModulesCatalog() {
           <div style="display:flex;align-items:center;gap:10px;min-width:0;">
             <span class="material-symbols-rounded" style="color:var(--md-primary);">${esc(m.icon || "category")}</span>
             <div style="min-width:0;">
-              <div style="font-weight:800;font-size:0.86rem;">${esc(m.name?.[lang] || m.name?.en || m.id)}</div>
-              <div style="font-size:0.74rem;color:var(--md-on-surface-variant);">${esc(m.desc?.[lang] || m.desc?.en || "")}</div>
+              <div style="font-weight:800;font-size:0.9rem;">${esc(m.name?.[lang] || m.name?.en || m.id)}</div>
+              <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">${esc(m.desc?.[lang] || m.desc?.en || "")}</div>
             </div>
           </div>
           <button type="button" class="btn btn-tonal btn-sm fetch-online-mod-btn" data-file="${esc(m.file)}">${esc(t("installModuleBtn"))}</button>
@@ -2321,18 +2394,120 @@ function downloadCSV(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
 
-// ---------- NAVIGATION & MOBILE CART ----------
-function switchView(viewName) {
+// ---------- NAVIGATION, FULL BACK BUTTON & DOUBLE-BACK-TO-EXIT ----------
+const BACK_MODAL_IDS = ["help-modal", "invoice-modal", "settle-modal", "restock-modal", "misc-modal", "item-modal"];
+
+function updateTopBackButton() {
+  const btn = document.getElementById("top-back-btn");
+  if (!btn) return;
+  const shouldShow = Boolean(
+    state.user && (state.currentView !== "home" || (state.currentView === "admin" && state.admin.selectedUid))
+  );
+  btn.classList.toggle("hidden", !shouldShow);
+}
+
+function switchView(viewName, fromBack = false) {
   if (viewName === "admin" && !isSuperAdminUser(state.user)) return;
+  if (!fromBack && state.currentView && state.currentView !== viewName) {
+    state.navHistory.push(state.currentView);
+    if (state.navHistory.length > 15) state.navHistory.shift();
+  }
+  state.currentView = viewName;
+  state.backExitArmedUntil = 0;
   closeMobileCart();
+  closeDisplayPopover();
   document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
   document.getElementById(`view-${viewName}`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
+  updateTopBackButton();
   if (viewName === "settings") {
     renderSettingsPresetPicker();
     renderLiveInvoicePreview();
   }
   if (viewName === "admin" && !state.admin.selectedUid) loadAdminShopsDirectory();
+}
+
+function armHistorySentinel() {
+  try {
+    if (window.history && window.history.pushState) {
+      window.history.pushState({ sarthiGuard: true }, "");
+    }
+  } catch {
+    // Ignore history restrictions in sandboxed frames
+  }
+}
+
+function initBackButtonSupport() {
+  try {
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState({ sarthiRoot: true }, "");
+      window.history.pushState({ sarthiGuard: true }, "");
+    }
+  } catch {
+    // Ignore
+  }
+
+  window.addEventListener("popstate", () => {
+    if (state.allowExitOnce) return;
+    const consumed = handleBackNavigation(false);
+    if (consumed) {
+      armHistorySentinel();
+      return;
+    }
+    // On root (Home / Auth): double-back within 2.2s exits cleanly
+    const now = Date.now();
+    if (now < state.backExitArmedUntil) {
+      state.allowExitOnce = true;
+      window.history.back();
+    } else {
+      state.backExitArmedUntil = now + 2200;
+      showToast(t("pressBackAgainExit"));
+      armHistorySentinel();
+    }
+  });
+}
+
+function handleBackNavigation(isInAppButton = false) {
+  // 1. Display Popover
+  const dispPop = document.getElementById("display-popover");
+  if (dispPop && !dispPop.classList.contains("hidden")) {
+    closeDisplayPopover();
+    return true;
+  }
+
+  // 2. Open Modals (highest priority first)
+  for (const id of BACK_MODAL_IDS) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains("hidden")) {
+      el.classList.add("hidden");
+      return true;
+    }
+  }
+
+  // 3. Mobile POS Cart Drawer
+  const cartPanel = document.getElementById("pos-cart-panel");
+  if (cartPanel && cartPanel.classList.contains("mobile-sheet-open")) {
+    closeMobileCart();
+    return true;
+  }
+
+  // If on Auth screen, nothing left inside app to step back to
+  if (!state.user) return false;
+
+  // 4. Superadmin Store Inspector -> All Shops
+  if (state.currentView === "admin" && state.admin.selectedUid) {
+    closeAdminStoreInspector();
+    return true;
+  }
+
+  // 5. Previous Tab -> Home
+  if (state.currentView !== "home") {
+    const prev = state.navHistory.pop() || "home";
+    switchView(prev === state.currentView ? "home" : prev, true);
+    return true;
+  }
+
+  return isInAppButton;
 }
 
 function openMobileCart() {
@@ -2362,6 +2537,7 @@ function renderAllViews() {
   renderGroupsManager();
   renderSettingsPresetPicker();
   renderLiveInvoicePreview();
+  renderStagedModulePreview();
   loadOnlineModulesCatalog();
   if (state.activeInvoiceSale && !document.getElementById("invoice-modal").classList.contains("hidden")) {
     document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(
@@ -2432,7 +2608,7 @@ function renderAdminShopsGrid() {
             <div class="shop-pill-icon"><span class="material-symbols-rounded">${preset.icon}</span></div>
             <div style="min-width:0;">
               <div style="font-weight:800;font-size:1rem;word-break:break-word;">${esc(s.shopName || "Unnamed Store")}</div>
-              <div style="font-size:0.78rem;color:var(--md-on-surface-variant);word-break:break-all;">${esc(s.ownerEmail || s.uid)}</div>
+              <div style="font-size:0.86rem;color:var(--md-on-surface-variant);word-break:break-all;">${esc(s.ownerEmail || s.uid)}</div>
             </div>
           </div>
           <div class="item-tags">
@@ -2506,6 +2682,7 @@ async function openAdminStoreInspector(targetUid) {
 
     document.getElementById("admin-shops-list-wrap").classList.add("hidden");
     document.getElementById("admin-store-inspector").classList.remove("hidden");
+    updateTopBackButton();
 
     switchAdminSubtab("bills");
     await loadAdminStorePeriod();
@@ -2547,7 +2724,8 @@ function renderAdminInspectorKPIs() {
   const profEl = document.getElementById("admin-kpi-profit");
   if (s.hasCostData) {
     profEl.classList.remove("hidden");
-    profEl.textContent = `${t("estProfitLabel")}: ${fmtInr(s.profit)}`;
+    const sign = s.profit < 0 ? "-" : "";
+    profEl.textContent = `${t("estProfitLabel")}: ${sign}₹${Math.abs(round2(s.profit)).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
   } else {
     profEl.classList.add("hidden");
   }
@@ -2684,12 +2862,25 @@ function closeAdminStoreInspector() {
   state.admin.selectedUid = null;
   document.getElementById("admin-store-inspector").classList.add("hidden");
   document.getElementById("admin-shops-list-wrap").classList.remove("hidden");
+  updateTopBackButton();
 }
 
 // ---------- EVENT LISTENERS & BOOTSTRAP ----------
 function wireEvents() {
-  document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
-  document.getElementById("auth-theme-btn").addEventListener("click", toggleTheme);
+  document.getElementById("display-toggle-btn").addEventListener("click", toggleDisplayPopover);
+  document.getElementById("auth-display-btn").addEventListener("click", toggleDisplayPopover);
+  document.getElementById("close-display-popover").addEventListener("click", closeDisplayPopover);
+  document.getElementById("display-popover-backdrop").addEventListener("click", closeDisplayPopover);
+  document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.themePick));
+  });
+  document.querySelectorAll("[data-font-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => applyFontSize(btn.dataset.fontPick));
+  });
+  document.querySelectorAll(".wa-pref-btn[data-wa-pref]").forEach((btn) => {
+    btn.addEventListener("click", () => setWaPref(btn.dataset.waPref));
+  });
+  document.getElementById("top-back-btn").addEventListener("click", () => handleBackNavigation(true));
   document.getElementById("lang-toggle-btn").addEventListener("click", toggleLang);
   document.getElementById("auth-lang-btn").addEventListener("click", toggleLang);
 
@@ -2830,11 +3021,24 @@ function wireEvents() {
     state.admin.selectedUid = null;
     state.admin.items = [];
     state.admin.sales = [];
+    state.navHistory = [];
+    state.currentView = "home";
+    document.getElementById("period-day-btn")?.classList.add("active");
+    document.getElementById("period-month-btn")?.classList.remove("active");
+    document.getElementById("report-date-picker")?.classList.remove("hidden");
+    document.getElementById("report-month-picker")?.classList.add("hidden");
+    const hdg = document.getElementById("home-report-heading");
+    if (hdg) {
+      hdg.setAttribute("data-i18n", "dayReportTitle");
+      hdg.textContent = t("dayReportTitle");
+    }
+    document.getElementById("module-preview-box")?.classList.add("hidden");
+    closeDisplayPopover();
     closeAdminStoreInspector();
     updateEditingBannerUI();
     syncPosPaymentPills();
     document.getElementById("nav-admin-btn").classList.add("hidden");
-    switchView("home");
+    switchView("home", true);
   }
 
   document.getElementById("logout-btn").addEventListener("click", async () => {
@@ -2855,6 +3059,7 @@ function wireEvents() {
       document.getElementById(id)?.classList.add("hidden");
     });
     closeMobileCart();
+    closeDisplayPopover();
   });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -2938,7 +3143,6 @@ function wireEvents() {
     setTimeout(() => document.getElementById("misc-name").focus(), 60);
   };
   document.getElementById("open-misc-modal-btn").addEventListener("click", openMiscModal);
-  document.getElementById("cart-add-misc-btn").addEventListener("click", openMiscModal);
   document.getElementById("close-misc-modal").addEventListener("click", () => document.getElementById("misc-modal").classList.add("hidden"));
   document.getElementById("cancel-misc-modal").addEventListener("click", () => document.getElementById("misc-modal").classList.add("hidden"));
   document.getElementById("misc-form").addEventListener("submit", (e) => {
@@ -3232,24 +3436,27 @@ function wireEvents() {
       state.activeInvoiceConfig || state.invoiceConfig,
       showToast,
       e.currentTarget,
-      phone
+      phone,
+      state.waPref
     );
   });
   document.getElementById("modal-wa-text-btn").addEventListener("click", async () => {
     if (!state.activeInvoiceSale) return;
     const phoneInput = document.getElementById("modal-wa-phone");
     const phone = phoneInput.value.trim();
-    if (!normalizeWaPhone(phone)) {
+    const canNativeShare = state.waPref === "ask" && typeof navigator.share === "function";
+    if (!canNativeShare && !normalizeWaPhone(phone)) {
       showToast(t("askWaPhonePrompt"), true);
       phoneInput.focus();
       return;
     }
-    await maybePersistModalWaPhone(phone);
-    sendInvoiceWhatsAppText(
+    if (phone) await maybePersistModalWaPhone(phone);
+    await sendInvoiceWhatsAppText(
       state.activeInvoiceSale,
       state.activeInvoiceConfig || state.invoiceConfig,
       phone,
-      showToast
+      showToast,
+      state.waPref
     );
   });
   document.getElementById("modal-download-pdf-btn").addEventListener("click", (e) => {
@@ -3357,14 +3564,23 @@ function wireEvents() {
     ];
     downloadCSV(buildStampedFilename(shopName, `Sales-${periodLabel}`, "csv"), rows);
   });
+
+  const handleAdminExportModule = () => {
+    if (!state.admin.selectedUid) return;
+    const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
+    exportStoreModuleJSON(shopName, state.admin.profile, state.admin.taxonomy, state.admin.items);
+  };
+  document.getElementById("admin-export-module-btn").addEventListener("click", handleAdminExportModule);
+  document.getElementById("admin-details-export-module-btn").addEventListener("click", handleAdminExportModule);
 }
 
 // ---------- INIT ----------
-initTheme();
+initDisplaySettings();
 setLang(getLang());
 renderShopPresetPicker();
 renderGooglePresetPicker();
 wireEvents();
+initBackButtonSupport();
 
 if (!isFirebaseConfigured()) {
   document.getElementById("config-warning").classList.remove("hidden");

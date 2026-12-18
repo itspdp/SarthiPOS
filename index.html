@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-font="md">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -37,8 +37,8 @@
           <button type="button" class="icon-btn" id="auth-lang-btn" title="Switch Language">
             <span id="auth-lang-label">हिं</span>
           </button>
-          <button type="button" class="icon-btn" id="auth-theme-btn" title="Toggle Theme">
-            <span class="material-symbols-rounded">dark_mode</span>
+          <button type="button" class="icon-btn" id="auth-display-btn" title="Display Settings">
+            <span class="material-symbols-rounded">palette</span>
           </button>
         </div>
       </div>
@@ -115,6 +115,9 @@
     <div class="main-area">
       <header class="top-bar">
         <div class="shop-pill">
+          <button type="button" class="icon-btn top-back-btn hidden" id="top-back-btn" title="Back" aria-label="Back">
+            <span class="material-symbols-rounded">arrow_back</span>
+          </button>
           <div class="shop-pill-icon"><span class="material-symbols-rounded" id="top-shop-icon">storefront</span></div>
           <div style="min-width:0;">
             <div class="shop-pill-name" id="top-shop-name">SarthiPOS</div>
@@ -125,8 +128,8 @@
           <button type="button" class="icon-btn" id="lang-toggle-btn" title="English / Hindi">
             <span id="lang-toggle-label">हिं</span>
           </button>
-          <button type="button" class="icon-btn" id="theme-toggle-btn" title="Light / Dark Theme">
-            <span class="material-symbols-rounded" id="theme-icon">dark_mode</span>
+          <button type="button" class="icon-btn" id="display-toggle-btn" title="Display Settings">
+            <span class="material-symbols-rounded">palette</span>
           </button>
           <button type="button" class="icon-btn" id="logout-btn" title="Logout">
             <span class="material-symbols-rounded">logout</span>
@@ -249,12 +252,9 @@
             <aside id="pos-cart-panel" class="cart-panel mobile-sheet-hidden">
               <div class="section-head" style="margin-bottom:6px;">
                 <h3 class="section-title" style="font-size:1.08rem;" data-i18n="cartTitle">Current Bill</h3>
-                <div style="display:flex;gap:6px;align-items:center;">
-                  <button type="button" class="btn btn-outline btn-sm" id="cart-add-misc-btn" data-i18n="addMiscBtn">+ Misc</button>
-                  <button type="button" class="icon-btn mobile-only-close" id="close-mobile-cart-btn">
-                    <span class="material-symbols-rounded">close</span>
-                  </button>
-                </div>
+                <button type="button" class="icon-btn mobile-only-close" id="close-mobile-cart-btn">
+                  <span class="material-symbols-rounded">close</span>
+                </button>
               </div>
 
               <div id="pos-cart-items" class="cart-list"></div>
@@ -480,6 +480,14 @@
                 <div class="field-hint" data-i18n="invDiscPresetsHint">Used on POS item & bill discount pills (e.g. 0, 5, 10, 15, 20)</div>
               </div>
               <div class="field">
+                <label data-i18n="waAppPrefLabel">WhatsApp App for Sending Bills</label>
+                <div class="wa-pref-bar">
+                  <button type="button" class="wa-pref-btn active" data-wa-pref="ask" data-i18n="waPrefAsk">Ask Every Time</button>
+                  <button type="button" class="wa-pref-btn" data-wa-pref="whatsapp" data-i18n="waPrefStandard">WhatsApp</button>
+                  <button type="button" class="wa-pref-btn" data-wa-pref="business" data-i18n="waPrefBusiness">WA Business</button>
+                </div>
+              </div>
+              <div class="field">
                 <label for="inv-footer" data-i18n="invFooter">Footer / Thank You Note</label>
                 <textarea id="inv-footer" rows="2"></textarea>
               </div>
@@ -629,15 +637,27 @@
                   <span class="material-symbols-rounded">search</span>
                   <input type="text" id="admin-inv-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
                 </div>
-                <button type="button" class="btn btn-tonal btn-sm" id="admin-export-inv-csv-btn">
-                  <span class="material-symbols-rounded" style="font-size:16px;">download</span>
-                  <span data-i18n="exportInventoryCsv">Inventory CSV</span>
-                </button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-tonal btn-sm" id="admin-export-inv-csv-btn">
+                    <span class="material-symbols-rounded" style="font-size:16px;">download</span>
+                    <span data-i18n="exportInventoryCsv">Inventory CSV</span>
+                  </button>
+                  <button type="button" class="btn btn-primary btn-sm" id="admin-export-module-btn">
+                    <span class="material-symbols-rounded" style="font-size:16px;">file_export</span>
+                    <span data-i18n="adminExportModuleBtn">Export Store Module (.json)</span>
+                  </button>
+                </div>
               </div>
               <div id="admin-inventory-grid" class="items-grid"></div>
             </div>
 
             <div id="admin-sub-details" class="panel-card hidden">
+              <div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
+                <button type="button" class="btn btn-primary btn-sm" id="admin-details-export-module-btn">
+                  <span class="material-symbols-rounded" style="font-size:16px;">file_export</span>
+                  <span data-i18n="adminExportModuleBtn">Export Store Module (.json)</span>
+                </button>
+              </div>
               <div id="admin-store-details-box"></div>
             </div>
           </div>
@@ -825,6 +845,12 @@
       <div class="modal-wa-phone-box">
         <label for="modal-wa-phone" data-i18n="modalWaPhoneLabel">Customer WhatsApp No. (10 digits)</label>
         <input type="tel" id="modal-wa-phone" maxlength="15" data-i18n-placeholder="modalWaPhonePlaceholder" placeholder="Enter 10-digit WhatsApp number" />
+        <label style="margin-top:10px;" data-i18n="waAppPrefLabel">WhatsApp App for Sending Bills</label>
+        <div class="wa-pref-bar">
+          <button type="button" class="wa-pref-btn active" data-wa-pref="ask" data-i18n="waPrefAsk">Ask Every Time</button>
+          <button type="button" class="wa-pref-btn" data-wa-pref="whatsapp" data-i18n="waPrefStandard">WhatsApp</button>
+          <button type="button" class="wa-pref-btn" data-wa-pref="business" data-i18n="waPrefBusiness">WA Business</button>
+        </div>
       </div>
 
       <div class="modal-actions">
@@ -884,6 +910,38 @@
           <button type="submit" class="btn btn-primary btn-full" id="google-setup-submit" data-i18n="startStoreBtn">Start My Store</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- POPOVER: DISPLAY SETTINGS (THEME + FONT SIZE) -->
+  <div id="display-popover-backdrop" class="display-popover-backdrop hidden"></div>
+  <div id="display-popover" class="display-popover hidden" role="dialog" aria-label="Display Settings">
+    <div class="display-pop-head">
+      <span data-i18n="displaySettingsTitle">Display Settings</span>
+      <button type="button" class="icon-btn" id="close-display-popover" style="width:32px;height:32px;">
+        <span class="material-symbols-rounded" style="font-size:18px;">close</span>
+      </button>
+    </div>
+    <div class="display-pop-group">
+      <span class="display-pop-label" data-i18n="themeLabel">Theme</span>
+      <div class="display-seg cols-2">
+        <button type="button" class="display-seg-btn active" data-theme-pick="light">
+          <span class="material-symbols-rounded" style="font-size:18px;">light_mode</span>
+          <span data-i18n="themeLight">Light</span>
+        </button>
+        <button type="button" class="display-seg-btn" data-theme-pick="dark">
+          <span class="material-symbols-rounded" style="font-size:18px;">dark_mode</span>
+          <span data-i18n="themeDark">Dark</span>
+        </button>
+      </div>
+    </div>
+    <div class="display-pop-group">
+      <span class="display-pop-label" data-i18n="fontSizeLabel">Text Size</span>
+      <div class="display-seg cols-3">
+        <button type="button" class="display-seg-btn" data-font-pick="sm" data-i18n="fontSmall">Small</button>
+        <button type="button" class="display-seg-btn active" data-font-pick="md" data-i18n="fontMedium">Medium</button>
+        <button type="button" class="display-seg-btn" data-font-pick="lg" data-i18n="fontLarge">Large</button>
+      </div>
     </div>
   </div>
 

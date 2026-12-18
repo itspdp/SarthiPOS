@@ -299,13 +299,13 @@ export const DICT = {
       "Changing Store Name here updates both the main app header and your PDF invoices automatically.",
       "If your store has 0 items, you can switch Store Type here to load different starter categories.",
       "Use Shop-Type Modules to import ready-made category & item packs (.json) or export your store as a reusable pack.",
-      "Customize Quick Preset Discount % buttons, shop details, and invoice toggles, then test with Test Preview PDF."
+      "Customize Quick Preset Discount % buttons, WhatsApp app preference (Ask / WhatsApp / WA Business), shop details, and invoice toggles."
     ],
     helpTitleAdmin: "Superadmin Portal Guide",
     helpBodyAdmin: [
       "View every registered shop's daily/monthly sales, payment breakdown, bills, and inventory in read-only mode.",
       "If an older shop isn't listed yet, ask the owner to log in once or paste their Firebase UID in Open UID.",
-      "Click Inspect Store to download that shop's Report PDF, Sales CSV, Inventory CSV, or individual customer bills."
+      "Click Inspect Store to download that shop's Report PDF, Sales CSV, Inventory CSV, Export Store Module (.json), or view customer bills."
     ],
 
     // --- Toasts & Confirms ---
@@ -330,7 +330,30 @@ export const DICT = {
     confirmDeleteItem: "Delete this item from inventory?",
     confirmDeleteGroup: "Remove this group from the list?",
     outOfStockAlert: "Out of stock! Restock before billing.",
-    qtyExceedsStock: "Cannot add more than available stock."
+    qtyExceedsStock: "Cannot add more than available stock.",
+    // --- Display Popup (Theme + Font Size) ---
+    displaySettingsTitle: "Display Settings",
+    themeLabel: "Theme",
+    themeLight: "Light",
+    themeDark: "Dark",
+    fontSizeLabel: "Text Size",
+    fontSmall: "Small",
+    fontMedium: "Medium",
+    fontLarge: "Large",
+
+    // --- Navigation & Back Button ---
+    backBtn: "Back",
+    pressBackAgainExit: "Press Back again to exit",
+
+    // --- 3-Way WhatsApp Selector ---
+    waAppPrefLabel: "WhatsApp App for Sending Bills",
+    waPrefAsk: "Ask Every Time",
+    waPrefStandard: "WhatsApp",
+    waPrefBusiness: "WA Business",
+
+    // --- Admin Module Export ---
+    adminExportModuleBtn: "Export Store Module (.json)",
+
   },
 
   hi: {
@@ -630,13 +653,13 @@ export const DICT = {
       "यहाँ 'दुकान का नाम' बदलने पर होम स्क्रीन और PDF बिल दोनों जगह नाम अपने आप अपडेट हो जाएगा।",
       "अगर स्टॉक में 0 सामान है, तो आप 'दुकान का प्रकार' बदलकर नई कैटेगरी लोड कर सकते हैं।",
       "'रेडीमेड मॉड्यूल' से किसी भी नई दुकान की बनी-बनाई कैटेगरी और सामान की .json फाइल एक क्लिक में लोड करें।",
-      "छूट के शॉर्टकट % बटन, पता, UPI ID और बिल पर दिखने वाली जानकारी सेट करें और 'टेस्ट PDF' से जांच लें।"
+      "छूट के शॉर्टकट % बटन, WhatsApp ऐप पसंद (पूछें / WhatsApp / WA Business), पता, UPI ID और बिल सेटिंग बदलकर टेस्ट PDF जांच लें।"
     ],
     helpTitleAdmin: "सुपर एडमिन गाइड",
     helpBodyAdmin: [
       "यहाँ से आप सभी रजिस्टर्ड दुकानों की बिक्री, उधार, बिल और स्टॉक बिना किसी बदलाव के (Read-Only) देख सकते हैं।",
       "किसी पुरानी दुकान को खोलने के लिए उसका UID डालें या दुकानदार को एक बार लॉगिन करने दें।",
-      "'दुकान देखें' खोलकर आप उस दुकान की रिपोर्ट PDF, CSV या कोई भी ग्राहक बिल डाउनलोड कर सकते हैं।"
+      "'दुकान देखें' खोलकर आप उस दुकान की रिपोर्ट PDF, CSV, स्टोर मॉड्यूल (.json) या कोई भी ग्राहक बिल डाउनलोड कर सकते हैं।"
     ],
 
     // --- टोस्ट और कन्फर्मेशन ---
@@ -661,7 +684,30 @@ export const DICT = {
     confirmDeleteItem: "क्या इस सामान को स्टॉक लिस्ट से हटाना है?",
     confirmDeleteGroup: "क्या इस ग्रुप को हटाना है?",
     outOfStockAlert: "स्टॉक खत्म है! पहले नया स्टॉक जोड़ें।",
-    qtyExceedsStock: "उपलब्ध स्टॉक से ज़्यादा नहीं जोड़ सकते।"
+    qtyExceedsStock: "उपलब्ध स्टॉक से ज़्यादा नहीं जोड़ सकते।",
+    // --- डिस्प्ले सेटिंग्स (थीम और फॉन्ट साइज़) ---
+    displaySettingsTitle: "डिस्प्ले सेटिंग्स",
+    themeLabel: "थीम",
+    themeLight: "लाइट",
+    themeDark: "डार्क",
+    fontSizeLabel: "अक्षर का साइज़",
+    fontSmall: "छोटा",
+    fontMedium: "मीडियम",
+    fontLarge: "बड़ा",
+
+    // --- बैक बटन ---
+    backBtn: "पीछे",
+    pressBackAgainExit: "बाहर निकलने के लिए फिर से Back दबाएं",
+
+    // --- व्हाट्सएप ऐप चुनें ---
+    waAppPrefLabel: "बिल भेजने के लिए WhatsApp चुनें",
+    waPrefAsk: "हर बार पूछें",
+    waPrefStandard: "WhatsApp",
+    waPrefBusiness: "WA Business",
+
+    // --- एडमिन मॉड्यूल एक्सपोर्ट ---
+    adminExportModuleBtn: "स्टोर मॉड्यूल एक्सपोर्ट (.json)",
+
   }
 };
 

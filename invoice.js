@@ -148,14 +148,18 @@ function moneyCell(amount, opts = {}, fontCtx) {
     fontSize = 8.5,
     color = "#111827",
     alignment = "right",
-    margin = [0, 0, 0, 0]
+    margin = [0, 0, 0, 0],
+    width = undefined
   } = opts;
 
-  const formattedNum = num(amount).toFixed(2);
+  const val = num(amount);
+  const negSign = val < 0 && !prefix ? "-" : "";
+  const formattedNum = Math.abs(val).toFixed(2);
+  const fullPrefix = `${prefix}${negSign}`;
 
   if (fontCtx.hasNativeRupee) {
-    return {
-      text: `${prefix}₹${formattedNum}`,
+    const node = {
+      text: `${fullPrefix}₹${formattedNum}`,
       font: fontCtx.latinFont,
       bold,
       fontSize,
@@ -163,20 +167,24 @@ function moneyCell(amount, opts = {}, fontCtx) {
       alignment,
       margin
     };
+    if (width !== undefined) node.width = width;
+    return node;
   }
 
   const svgW = Math.max(5.2, fontSize * 0.62);
   const svgH = Math.max(6.8, fontSize * 0.84);
   const cols = [];
   if (alignment === "right" || alignment === "center") cols.push({ text: "", width: "*" });
-  if (prefix) {
-    cols.push({ text: prefix, width: "auto", font: fontCtx.latinFont, bold, fontSize, color });
+  if (fullPrefix) {
+    cols.push({ text: fullPrefix, width: "auto", font: fontCtx.latinFont, bold, fontSize, color });
   }
   cols.push({ svg: buildRupeeSvg(color), width: svgW, height: svgH, margin: [0, fontSize * 0.12, 1.2, 0] });
   cols.push({ text: formattedNum, width: "auto", font: fontCtx.latinFont, bold, fontSize, color });
   if (alignment === "center") cols.push({ text: "", width: "*" });
 
-  return { columns: cols, columnGap: 0, margin };
+  const node = { columns: cols, columnGap: 0, margin };
+  if (width !== undefined) node.width = width;
+  return node;
 }
 
 function getPdfBlob(docDefinition, fontCtx) {
@@ -570,15 +578,58 @@ export function normalizeWaPhone(rawPhone) {
   return "";
 }
 
-export function sendInvoiceWhatsAppText(sale, config, phoneInput, showToast) {
+function isAndroidDevice() {
+  return /Android/i.test(navigator.userAgent || "");
+}
+
+function openWhatsAppChatUrl(phoneWithCode, textMsg, waPref = "whatsapp") {
+  const encoded = encodeURIComponent(textMsg);
+  const android = isAndroidDevice();
+  const baseQuery = phoneWithCode ? `phone=${phoneWithCode}&text=${encoded}` : `text=${encoded}`;
+
+  if (android && (waPref === "whatsapp" || waPref === "business")) {
+    const pkg = waPref === "business" ? "com.whatsapp.w4b" : "com.whatsapp";
+    const fallbackUrl = phoneWithCode
+      ? `https://wa.me/${phoneWithCode}?text=${encoded}`
+      : `https://wa.me/?text=${encoded}`;
+    const intentUrl = `intent://send?${baseQuery}#Intent;scheme=whatsapp;package=${pkg};S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`;
+    window.location.href = intentUrl;
+    return;
+  }
+
+  const waUrl = phoneWithCode
+    ? `https://wa.me/${phoneWithCode}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+  window.open(waUrl, "_blank", "noopener");
+}
+
+export async function sendInvoiceWhatsAppText(sale, config, phoneInput, showToast, waPref = "ask") {
+  const msg = buildWhatsAppTextBill(sale, config);
   const phoneWithCode = normalizeWaPhone(phoneInput || sale.customerPhone);
+  const shop = config?.shopName || "SarthiPOS";
+  const inv = sale.invoiceNo || "Bill";
+
+  // Option 1: "ask" on mobile -> Android/iOS native Share Sheet lets user pick WhatsApp or WhatsApp Business
+  if (waPref === "ask" && typeof navigator.share === "function") {
+    try {
+      await navigator.share({
+        title: `${shop} - ${inv}`,
+        text: msg
+      });
+      return true;
+    } catch (err) {
+      if (err?.name === "AbortError") return false;
+      // Fall through to direct link if share fails
+    }
+  }
+
+  // Option 2 & 3 (or Desktop fallback): Direct to customer's WhatsApp number in chosen app
   if (!phoneWithCode) {
     showToast(t("askWaPhonePrompt"), true);
     return false;
   }
-  const msg = buildWhatsAppTextBill(sale, config);
-  const waUrl = `https://wa.me/${phoneWithCode}?text=${encodeURIComponent(msg)}`;
-  window.open(waUrl, "_blank", "noopener");
+
+  openWhatsAppChatUrl(phoneWithCode, msg, waPref === "business" ? "business" : "whatsapp");
   return true;
 }
 
@@ -926,7 +977,7 @@ export async function downloadInvoicePDF(sale, config, showToast, triggerBtn = n
   }
 }
 
-export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn = null, phoneOverride = "") {
+export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn = null, phoneOverride = "", waPref = "ask") {
   if (triggerBtn) triggerBtn.disabled = true;
   try {
     const { blob, file, filename } = await generateInvoicePDF(sale, config);
@@ -966,11 +1017,7 @@ export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn =
     setTimeout(() => URL.revokeObjectURL(url), 4000);
 
     const phoneWithCode = normalizeWaPhone(phoneOverride || sale.customerPhone);
-    const waUrl = phoneWithCode
-      ? `https://wa.me/${phoneWithCode}?text=${encodeURIComponent(textMsg)}`
-      : `https://wa.me/?text=${encodeURIComponent(textMsg)}`;
-
-    window.open(waUrl, "_blank", "noopener");
+    openWhatsAppChatUrl(phoneWithCode, textMsg, waPref);
     showToast(t("toastPdfDesktopFallback"));
   } catch (err) {
     if (err?.name === "AbortError") return;
@@ -1038,25 +1085,25 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
       {
         columns: [
           richText(`${lbl("Cash", "cash")}:`, { fontSize: 7.4, color: "#475569", width: "*" }, fontCtx),
-          moneyCell(cash, { bold: true, fontSize: 7.6, color: "#111827", alignment: "right" }, fontCtx)
+          moneyCell(cash, { bold: true, fontSize: 7.6, color: "#111827", alignment: "right", width: "auto" }, fontCtx)
         ]
       },
       {
         columns: [
           richText(`${lbl("UPI", "upi")}:`, { fontSize: 7.4, color: "#475569", width: "*" }, fontCtx),
-          moneyCell(upi, { bold: true, fontSize: 7.6, color: "#111827", alignment: "right" }, fontCtx)
+          moneyCell(upi, { bold: true, fontSize: 7.6, color: "#111827", alignment: "right", width: "auto" }, fontCtx)
         ]
       },
       {
         columns: [
           richText(`${lbl("Card", "card")}:`, { fontSize: 7.4, color: "#475569", width: "*" }, fontCtx),
-          moneyCell(card, { bold: true, fontSize: 7.6, color: "#111827", alignment: "right" }, fontCtx)
+          moneyCell(card, { bold: true, fontSize: 7.6, color: "#111827", alignment: "right", width: "auto" }, fontCtx)
         ]
       },
       {
         columns: [
           richText(`${lbl("Udhaar", "udhaar")}:`, { fontSize: 7.4, bold: udhaar > 0, color: udhaar > 0 ? "#9a3412" : "#475569", width: "*" }, fontCtx),
-          moneyCell(udhaar, { bold: true, fontSize: 7.6, color: udhaar > 0 ? "#9a3412" : "#111827", alignment: "right" }, fontCtx)
+          moneyCell(udhaar, { bold: true, fontSize: 7.6, color: udhaar > 0 ? "#9a3412" : "#111827", alignment: "right", width: "auto" }, fontCtx)
         ]
       }
     ];
@@ -1088,7 +1135,7 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
       // Redesigned Smart 4 KPI Cards
       {
         table: {
-          widths: ["*", "0.85*", "1.3*", "0.85*"],
+          widths: ["25%", "20%", "35%", "20%"],
           body: [[
             {
               fillColor: "#eff4ff",
@@ -1097,7 +1144,7 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
                 moneyCell(rev, { bold: true, fontSize: 11.2, color: "#1e3a8a", alignment: "left", margin: [0, 3, 0, 2] }, fontCtx),
                 richText(`${lbl("Disc", "reportColDisc")}: ₹${totalDisc.toFixed(2)}`, { fontSize: 7.3, color: "#475569" }, fontCtx),
                 hasProfitData
-                  ? richText(`${lbl("Est. Profit", "estProfitLabel")}: ₹${profit.toFixed(2)}`, { fontSize: 7.4, bold: true, color: "#047857", margin: [0, 1, 0, 0] }, fontCtx)
+                  ? richText(`${lbl("Est. Profit", "estProfitLabel")}: ${profit < 0 ? "-" : ""}₹${Math.abs(profit).toFixed(2)}`, { fontSize: 7.4, bold: true, color: profit < 0 ? "#b91c1c" : "#047857", margin: [0, 1, 0, 0] }, fontCtx)
                   : { text: "" }
               ]
             },
