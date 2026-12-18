@@ -287,18 +287,25 @@ export function getShopInitials(shopName) {
 
 export function generateSmartInvoiceNo(config, dateObj = new Date()) {
   const mode = config?.invoiceNoMode || "smart";
+  const rawPrefix = String(config?.prefix || "").trim();
+  const cleanedAlphaNum = rawPrefix.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const isAutoPrefix = !rawPrefix || cleanedAlphaNum === "AUTO";
+
   if (mode === "sequential") {
-    const prefix = config?.prefix || "INV-";
     const nextNo = Math.max(1, Math.floor(Number(config?.nextInvoiceNo || 1001)));
-    return `${prefix}${nextNo}`;
+    let seqPrefix;
+    if (isAutoPrefix) {
+      seqPrefix = `${getShopInitials(config?.shopName)}-`;
+    } else {
+      seqPrefix = /[-/_]$/.test(rawPrefix) ? rawPrefix : `${rawPrefix}-`;
+    }
+    return `${seqPrefix}${nextNo}`;
   }
 
-  const rawPrefix = String(config?.prefix || "").trim();
-  const cleanedCustom = rawPrefix.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  // If user still has default "INV-" or blank, auto-derive initials from Store Name (e.g. "Gupta Pharmacy" -> "GP")
+  // Smart mode: INITIALS-DDMMYYYY-HHMMSS (also ignores legacy default "INV-" when blank/auto)
   const initials =
-    cleanedCustom && cleanedCustom !== "INV"
-      ? cleanedCustom.slice(0, 6)
+    !isAutoPrefix && cleanedAlphaNum && cleanedAlphaNum !== "INV"
+      ? cleanedAlphaNum.slice(0, 6)
       : getShopInitials(config?.shopName);
 
   const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();

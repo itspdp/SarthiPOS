@@ -366,7 +366,7 @@ export const DICT = {
     invNoModeLabel: "Invoice Number Format",
     invModeSmart: "Smart (Initials-DDMMYYYY-HHMMSS)",
     invModeSeq: "Sequential (Prefix + Number)",
-    invInitialsHint: "Leave blank to auto-use Shop Name initials (e.g. GP-18122026-193014)",
+    invInitialsHint: "Leave blank to auto-use Shop Initials (Smart: GP-18122026-193014 • Sequential: GP-1001)",
 
     // --- Rich Sales CSV ---
     exportSalesCsvShort: "Sales CSV",
@@ -399,6 +399,16 @@ export const DICT = {
     confirmDangerBtn: "Permanently Delete",
     toastInventoryCleared: "All inventory items cleared!",
     toastStoreResetDone: "Store data reset completely!",
+    // --- v10: Custom Unit, More Menu, Collapsible Settings, Pre-made Modules on Signup ---
+    moreMenuTitle: "Menu & Display",
+    addNewUnitBtn: "+ Unit",
+    newUnitPlaceholder: "e.g. dozen, tray, meter",
+    addUnitConfirm: "Add",
+    toastUnitAdded: "New unit added!",
+    toastUnitExists: "This unit is already in the list.",
+    moduleBadgeTag: "Module",
+    invPrefixAutoHint: "Leave blank to auto-use Shop Initials (Smart: GP-18122026-193014 • Sequential: GP-1001)",
+
 
 
   },
@@ -767,7 +777,7 @@ export const DICT = {
     invNoModeLabel: "बिल नंबर का तरीका",
     invModeSmart: "स्मार्ट (Initials-DDMMYYYY-HHMMSS)",
     invModeSeq: "क्रम से (Prefix + नंबर)",
-    invInitialsHint: "खाली छोड़ने पर दुकान के नाम के पहले अक्षर अपने आप लगेंगे (जैसे: GP-18122026-193014)",
+    invInitialsHint: "खाली छोड़ने पर दुकान के नाम के अक्षर अपने आप लगेंगे (स्मार्ट: GP-18122026-193014 • क्रम: GP-1001)",
 
     // --- बेहतर सेल्स CSV ---
     exportSalesCsvShort: "सेल्स CSV",
@@ -800,6 +810,16 @@ export const DICT = {
     confirmDangerBtn: "हमेशा के लिए मिटाएं",
     toastInventoryCleared: "सारा स्टॉक साफ हो गया!",
     toastStoreResetDone: "दुकान का सारा डेटा रीसेट हो गया!",
+    // --- v10: नई यूनिट, मेन्यू, सेटिंग्स कार्ड, साइन-अप मॉड्यूल ---
+    moreMenuTitle: "मेन्यू और डिस्प्ले",
+    addNewUnitBtn: "+ यूनिट",
+    newUnitPlaceholder: "जैसे: दर्जन, ट्रे, मीटर",
+    addUnitConfirm: "जोड़ें",
+    toastUnitAdded: "नई यूनिट जुड़ गई!",
+    toastUnitExists: "यह यूनिट पहले से लिस्ट में है।",
+    moduleBadgeTag: "मॉड्यूल",
+    invPrefixAutoHint: "खाली छोड़ने पर दुकान के नाम के अक्षर अपने आप लगेंगे (स्मार्ट: GP-18122026-193014 • क्रम: GP-1001)",
+
 
 
   }
@@ -856,6 +876,8 @@ export function applyTranslations() {
   const toggleText = currentLang === "en" ? "हिं" : "EN";
   const topLabel = document.getElementById("lang-toggle-label");
   const authLabel = document.getElementById("auth-lang-label");
+  const guideLabel = document.getElementById("guide-lang-label");
   if (topLabel) topLabel.textContent = toggleText;
   if (authLabel) authLabel.textContent = toggleText;
+  if (guideLabel) guideLabel.textContent = toggleText;
 }

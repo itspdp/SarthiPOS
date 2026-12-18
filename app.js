@@ -139,6 +139,17 @@ function getActiveDiscountPresets() {
   return parseDiscountPresets(state.invoiceConfig?.discountPresets);
 }
 
+function getAvailableUnits(extraUnit = "") {
+  const preset = getPreset(state.profile?.shopType);
+  const base = Array.isArray(state.profile?.units) && state.profile.units.length
+    ? state.profile.units
+    : preset.units;
+  const fromItems = state.items.map((it) => String(it.unit || "").trim()).filter(Boolean);
+  const extra = String(extraUnit || "").trim();
+  const merged = Array.from(new Set([...base, ...fromItems, ...(extra ? [extra] : []), "pcs"])).filter(Boolean);
+  return merged;
+}
+
 function normalizePayMode(mode) {
   const allowed = ["Cash", "UPI", "Card", "Udhaar"];
   return allowed.includes(mode) ? mode : "Cash";
@@ -183,6 +194,8 @@ const state = {
   selectedPreset: "kirana",
   googleSelectedPreset: "kirana",
   settingsSelectedPreset: "kirana",
+  onlineModules: [],
+  activeHelpTab: "home",
   stagedModule: null,
   profile: null,
   taxonomy: { groups: {} },
@@ -440,6 +453,8 @@ function toggleDisplayPopover() {
   closeHelpPopover();
   const pop = document.getElementById("display-popover");
   const isHidden = pop.classList.contains("hidden");
+  const logoutWrap = document.getElementById("menu-logout-wrap");
+  if (logoutWrap) logoutWrap.classList.toggle("hidden", !state.user);
   pop.classList.toggle("hidden", !isHidden);
   document.getElementById("display-popover-backdrop").classList.toggle("hidden", !isHidden);
 }
@@ -467,6 +482,10 @@ function toggleLang() {
   renderGooglePresetPicker();
   if (state.user) {
     renderAllViews();
+  }
+  const helpModal = document.getElementById("help-modal");
+  if (helpModal && !helpModal.classList.contains("hidden")) {
+    openHelpModal(state.activeHelpTab || "home");
   }
 }
 
@@ -510,6 +529,7 @@ function openHelpModal(tabKey = "home") {
   closeHelpPopover();
   const validTabs = ["home", "pos", "manage", "settings", "admin"];
   const key = validTabs.includes(tabKey) ? tabKey : "home";
+  state.activeHelpTab = key;
   const cap = key.charAt(0).toUpperCase() + key.slice(1);
   const title = t(`helpTitle${cap}`);
   const points = t(`helpBody${cap}`);
@@ -534,18 +554,48 @@ function openHelpModal(tabKey = "home") {
   document.getElementById("help-modal").classList.remove("hidden");
 }
 
-// ---------- PRESET PICKERS ----------
+// ---------- PRESET + PRE-MADE MODULE PICKERS ----------
+function getAllSelectableShopTypes() {
+  const builtIns = Object.values(SHOP_PRESETS).map((p) => ({
+    id: p.id,
+    icon: p.icon,
+    name: p.name,
+    desc: p.desc,
+    isModule: false,
+    itemCount: 0
+  }));
+
+  const modEntries = (state.onlineModules || []).map((m) => ({
+    id: `mod:${m.id}`,
+    moduleId: m.id,
+    file: m.file,
+    icon: m.icon || "category",
+    name: m.name || { en: m.id, hi: m.id },
+    desc: m.desc || { en: "", hi: "" },
+    isModule: true,
+    itemCount: Number(m.itemCount || 0)
+  }));
+
+  return [...builtIns, ...modEntries];
+}
+
 function renderPresetGridInto(gridId, selectedId, onPick) {
   const grid = document.getElementById(gridId);
   if (!grid) return;
   const lang = getLang();
-  grid.innerHTML = Object.values(SHOP_PRESETS)
+  const options = getAllSelectableShopTypes();
+  grid.innerHTML = options
     .map(
       (p) => `
-      <button type="button" class="preset-card ${selectedId === p.id ? "selected" : ""}" data-preset="${p.id}">
-        <span class="material-symbols-rounded">${p.icon}</span>
-        <span class="preset-name">${esc(p.name[lang])}</span>
-        <span class="preset-desc">${esc(p.desc[lang])}</span>
+      <button type="button" class="preset-card ${selectedId === p.id ? "selected" : ""}" data-preset="${esc(p.id)}">
+        <span class="material-symbols-rounded">${esc(p.icon)}</span>
+        <span class="preset-name">${esc(p.name?.[lang] || p.name?.en || p.id)}</span>
+        <span class="preset-desc">${esc(p.desc?.[lang] || p.desc?.en || "")}</span>
+        ${
+          p.isModule
+            ? `<span class="preset-mod-pill">${esc(t("moduleBadgeTag"))}${p.itemCount ? ` • ${p.itemCount} ${esc(t("itemsWord"))}` : ""}</span>`
+            : ""
+        }
       </button>`
     )
     .join("");
@@ -571,20 +621,24 @@ function renderGooglePresetPicker() {
 
 function renderSettingsPresetPicker() {
   const isLocked = state.items.length > 0;
-  const grid = document.getElementById("settings-preset-grid");
   const note = document.getElementById("settings-store-type-note");
+  const controlsWrap = document.getElementById("settings-store-type-controls");
   const applyBtn = document.getElementById("apply-store-type-btn");
-  if (!grid) return;
+  if (!controlsWrap) return;
 
-  renderPresetGridInto("settings-preset-grid", state.settingsSelectedPreset, (id) => {
-    if (state.items.length > 0) return;
-    state.settingsSelectedPreset = id;
-    renderSettingsPresetPicker();
-  });
-
-  grid.classList.toggle("locked", isLocked);
+  // Completely hide the preset cards and Apply button when store has items (> 0)
   note.classList.toggle("hidden", !isLocked);
-  applyBtn.disabled = isLocked || state.settingsSelectedPreset === state.profile?.shopType;
+  controlsWrap.classList.toggle("hidden", isLocked);
+
+  if (!isLocked) {
+    renderPresetGridInto("settings-preset-grid", state.settingsSelectedPreset, (id) => {
+      if (state.items.length > 0) return;
+      state.settingsSelectedPreset = id;
+      renderSettingsPresetPicker();
+    });
+    const currentTypeKey = state.profile?.moduleId ? `mod:${state.profile.moduleId}` : (state.profile?.shopType || "custom");
+    applyBtn.disabled = state.settingsSelectedPreset === currentTypeKey;
+  }
 }
 
 function switchAuthMode(mode) {
@@ -609,11 +663,77 @@ async function syncStoreDirectoryDoc(uid, fields) {
   }
 }
 
+async function fetchOnlineModuleByTypeId(typeId) {
+  if (!String(typeId || "").startsWith("mod:")) return null;
+  const modId = typeId.slice(4);
+  if (!state.onlineModules.length) {
+    await loadOnlineModulesCatalog();
+  }
+  const meta = state.onlineModules.find((m) => m.id === modId);
+  if (!meta?.file) return null;
+  try {
+    const res = await fetch(`./modules/${meta.file}`, { cache: "no-cache" });
+    if (!res.ok) return null;
+    return validateShopModule(await res.json());
+  } catch {
+    return null;
+  }
+}
+
 async function seedNewStore(uid, shopName, shopType, userObj = null) {
-  const preset = getPreset(shopType);
-  const cleanName = (shopName || "").trim() || preset.name.en;
   const ownerEmail = userObj?.email || state.user?.email || "";
   const ownerName = userObj?.displayName || state.user?.displayName || "";
+  const mod = await fetchOnlineModuleByTypeId(shopType);
+
+  if (mod) {
+    const cleanName = (shopName || "").trim() || mod.name.en || "SarthiPOS Store";
+    const metaBatch = writeBatch(db);
+    metaBatch.set(
+      doc(db, `stores/${uid}`),
+      {
+        shopName: cleanName,
+        shopType: "custom",
+        moduleId: mod.id,
+        customShopTypeName: mod.name,
+        customIcon: mod.icon,
+        ownerEmail,
+        ownerName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    metaBatch.set(doc(db, `stores/${uid}/meta/profile`), {
+      shopName: cleanName,
+      shopType: "custom",
+      moduleId: mod.id,
+      customShopTypeName: mod.name,
+      customIcon: mod.icon,
+      ownerEmail,
+      units: mod.units,
+      hasSizeTag: mod.hasSizeTag,
+      sizeOptions: mod.sizeOptions,
+      createdAt: serverTimestamp()
+    });
+    metaBatch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: mod.groups });
+    metaBatch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), getDefaultInvoiceConfig(cleanName));
+    await metaBatch.commit();
+
+    // Install starter items from the chosen module (chunked by 450)
+    const itemsCol = collection(db, `stores/${uid}/items`);
+    for (let i = 0; i < mod.items.length; i += 450) {
+      const chunk = mod.items.slice(i, i + 450);
+      const itemBatch = writeBatch(db);
+      for (const it of chunk) {
+        itemBatch.set(doc(itemsCol), { ...it, updatedAt: serverTimestamp() });
+      }
+      await itemBatch.commit();
+    }
+    return;
+  }
+
+  const preset = getPreset(shopType);
+  const cleanName = (shopName || "").trim() || preset.name.en;
   const batch = writeBatch(db);
 
   batch.set(
@@ -690,7 +810,7 @@ async function attachStoreListenersAndEnter(user) {
     onSnapshot(profileRef, (snap) => {
       if (!snap.exists()) return;
       state.profile = snap.data();
-      state.settingsSelectedPreset = state.profile.shopType || "custom";
+      state.settingsSelectedPreset = state.profile.moduleId ? `mod:${state.profile.moduleId}` : (state.profile.shopType || "custom");
       updateTopBarBranding();
       renderSettingsPresetPicker();
       if (!directorySyncedFromProfile) {
@@ -912,7 +1032,9 @@ function renderKPIs() {
     const st = round2(it.stock);
     return st > 0 && st <= round2(it.minStock ?? 5);
   }).length;
-  document.getElementById("kpi-low-stock").textContent = outCount + lowOnlyCount;
+  const totalAlerts = outCount + lowOnlyCount;
+  document.getElementById("kpi-low-stock").textContent = totalAlerts;
+  document.getElementById("kpi-low-stock-card")?.classList.toggle("accent-warn", totalAlerts > 0);
   document.getElementById("kpi-stock-breakdown").textContent = `${outCount} ${t("outShort")} • ${lowOnlyCount} ${t("lowShort")}`;
 
   const stockCostVal = round2(
@@ -2182,6 +2304,8 @@ async function executeDangerAction() {
 
       state.cart = {};
       state.editingSale = null;
+      state.invoiceConfigLoaded = false;
+      state.invoiceConfig = getDefaultInvoiceConfig("");
       state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
       updateEditingBannerUI();
       await loadReportData();
@@ -2414,6 +2538,10 @@ async function loadOnlineModulesCatalog() {
     if (!res.ok) return;
     const data = await res.json();
     const mods = Array.isArray(data?.modules) ? data.modules : [];
+    state.onlineModules = mods;
+    renderShopPresetPicker();
+    renderGooglePresetPicker();
+    if (state.user) renderSettingsPresetPicker();
     if (!mods.length) return;
 
     const lang = getLang();
@@ -2493,7 +2621,7 @@ function updateItemModalPricingHint() {
   }`;
 }
 
-function populateItemDropdowns(selectedGroup = "", selectedSub = "") {
+function populateItemDropdowns(selectedGroup = "", selectedSub = "", selectedUnit = "") {
   let groups = Object.keys(state.taxonomy.groups || {});
   if (!groups.length) groups = ["General"];
   if (selectedGroup && !groups.includes(selectedGroup)) {
@@ -2518,7 +2646,7 @@ function populateItemDropdowns(selectedGroup = "", selectedSub = "") {
   updateSubs();
 
   const preset = getPreset(state.profile?.shopType);
-  const units = state.profile?.units?.length ? state.profile.units : preset.units;
+  const units = getAvailableUnits(selectedUnit);
   document.getElementById("item-unit").innerHTML = units
     .map((u) => `<option value="${esc(u)}">${esc(u)}</option>`)
     .join("");
@@ -2539,7 +2667,10 @@ function openItemModal(itemId = null) {
   const titleEl = document.getElementById("item-modal-title");
   const existing = itemId ? state.items.find((x) => x.id === itemId) : null;
 
-  populateItemDropdowns(existing?.group || "", existing?.subgroup || "");
+  populateItemDropdowns(existing?.group || "", existing?.subgroup || "", existing?.unit || "");
+  document.getElementById("custom-unit-inline")?.classList.add("hidden");
+  const newUnitInp = document.getElementById("new-unit-input");
+  if (newUnitInp) newUnitInp.value = "";
 
   document.getElementById("item-edit-id").value = existing ? existing.id : "";
   document.getElementById("item-name").value = existing ? existing.name : "";
@@ -2580,7 +2711,7 @@ function populateInvoiceForm() {
   document.getElementById("inv-upi").value = c.upiId || "";
   const invMode = c.invoiceNoMode || "smart";
   document.getElementById("inv-no-mode").value = invMode;
-  document.getElementById("inv-prefix").value = invMode === "smart" && (c.prefix === "INV-" || !c.prefix) ? "" : (c.prefix || "");
+  document.getElementById("inv-prefix").value = (!c.prefix || (invMode === "smart" && c.prefix === "INV-")) ? "" : c.prefix;
   document.getElementById("inv-next-no").value = c.nextInvoiceNo || 1001;
   document.getElementById("inv-disc-presets").value = parseDiscountPresets(c.discountPresets).join(", ");
   document.getElementById("inv-footer").value = c.footerNote || "";
@@ -2607,7 +2738,7 @@ function readInvoiceForm() {
     gstin: document.getElementById("inv-gstin").value.trim(),
     upiId: document.getElementById("inv-upi").value.trim(),
     invoiceNoMode: invNoMode,
-    prefix: invNoMode === "sequential" ? (rawPrefix || "INV-") : rawPrefix,
+    prefix: rawPrefix,
     nextInvoiceNo: Math.max(1, Math.floor(Number(document.getElementById("inv-next-no").value || 1001))),
     discountPresets: parseDiscountPresets(document.getElementById("inv-disc-presets").value),
     footerNote: document.getElementById("inv-footer").value.trim(),
@@ -2658,6 +2789,40 @@ function renderLiveInvoicePreview() {
   const pill = document.getElementById("smart-inv-preview-pill");
   if (pill) pill.textContent = generateSmartInvoiceNo(cfg, new Date());
   document.getElementById("invoice-live-preview").innerHTML = buildInvoiceHTML(getSampleSale(cfg), cfg);
+}
+
+function setSettingsCardOpen(cardNum, isOpen) {
+  const card = document.getElementById(`settings-card-${cardNum}`);
+  if (!card) return;
+  card.classList.toggle("is-open", isOpen);
+  const header = card.querySelector(".collapsible-header");
+  if (header) header.setAttribute("aria-expanded", String(isOpen));
+}
+
+function syncSettingsPairGridLayout() {
+  const c1 = document.getElementById("settings-card-1")?.classList.contains("is-open");
+  const c2 = document.getElementById("settings-card-2")?.classList.contains("is-open");
+  document.getElementById("settings-pair-grid")?.classList.toggle("both-open", Boolean(c1 && c2));
+}
+
+function toggleSettingsCard(cardNum) {
+  const numId = Number(cardNum);
+  const target = document.getElementById(`settings-card-${numId}`);
+  if (!target) return;
+  const willOpen = !target.classList.contains("is-open");
+
+  if (numId === 1 || numId === 2) {
+    // 1 & 2 can stay open simultaneously; opening either closes 3, 4, 5
+    setSettingsCardOpen(numId, willOpen);
+    if (willOpen) {
+      [3, 4, 5].forEach((n) => setSettingsCardOpen(n, false));
+    }
+  } else {
+    // 3, 4, 5 are mutually exclusive with all other cards (including 1 & 2)
+    [1, 2, 3, 4, 5].forEach((n) => setSettingsCardOpen(n, n === numId ? willOpen : false));
+  }
+  syncSettingsPairGridLayout();
+  if (numId === 2 && willOpen) renderLiveInvoicePreview();
 }
 
 function openInvoiceModal(sale, customConfig = null, isAdminView = false) {
@@ -3035,14 +3200,14 @@ function renderAdminShopsGrid() {
       <div class="shop-card">
         <div>
           <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
-            <div class="shop-pill-icon"><span class="material-symbols-rounded">${preset.icon}</span></div>
+            <div class="shop-pill-icon"><span class="material-symbols-rounded">${esc(s.customIcon || preset.icon)}</span></div>
             <div style="min-width:0;">
               <div style="font-weight:800;font-size:1rem;word-break:break-word;">${esc(s.shopName || "Unnamed Store")}</div>
               <div style="font-size:0.86rem;color:var(--md-on-surface-variant);word-break:break-all;">${esc(s.ownerEmail || s.uid)}</div>
             </div>
           </div>
           <div class="item-tags">
-            <span class="mini-tag">${esc(preset.name[lang])}</span>
+            <span class="mini-tag">${esc(s.customShopTypeName?.[lang] || s.customShopTypeName?.en || preset.name[lang])}</span>
             <span class="mini-tag" style="font-family:monospace;font-size:0.68rem;">${esc(s.uid.slice(0, 10))}…</span>
           </div>
         </div>
@@ -3172,7 +3337,9 @@ function renderAdminInspectorKPIs() {
     const st = round2(it.stock);
     return st > 0 && st <= round2(it.minStock ?? 5);
   }).length;
-  document.getElementById("admin-kpi-low-stock").textContent = outCount + lowOnlyCount;
+  const totalAdminAlerts = outCount + lowOnlyCount;
+  document.getElementById("admin-kpi-low-stock").textContent = totalAdminAlerts;
+  document.getElementById("admin-kpi-low-stock-card")?.classList.toggle("accent-warn", totalAdminAlerts > 0);
   document.getElementById("admin-kpi-stock-breakdown").textContent = `${outCount} ${t("outShort")} • ${lowOnlyCount} ${t("lowShort")}`;
 }
 
@@ -3265,7 +3432,7 @@ function renderAdminStoreDetails() {
   box.innerHTML = `
     <div class="admin-detail-grid" style="margin-bottom:16px;">
       <div class="admin-detail-tile"><div class="label">${esc(t("invShopName"))}</div><div class="val">${esc(c.shopName || p.shopName || "-")}</div></div>
-      <div class="admin-detail-tile"><div class="label">${esc(t("selectShopType"))}</div><div class="val">${esc(preset.name[lang])}</div></div>
+      <div class="admin-detail-tile"><div class="label">${esc(t("selectShopType"))}</div><div class="val">${esc(p.customShopTypeName?.[lang] || p.customShopTypeName?.en || preset.name[lang])}</div></div>
       <div class="admin-detail-tile"><div class="label">${esc(t("invPhone"))}</div><div class="val">${esc(c.phone || "—")}</div></div>
       <div class="admin-detail-tile"><div class="label">${esc(t("invUpi"))}</div><div class="val">${esc(c.upiId || "—")}</div></div>
       <div class="admin-detail-tile"><div class="label">${esc(t("invGstin"))}</div><div class="val">${esc(c.gstin || "—")}</div></div>
@@ -3310,9 +3477,12 @@ function wireEvents() {
   document.querySelectorAll(".wa-pref-btn[data-wa-pref]").forEach((btn) => {
     btn.addEventListener("click", () => setWaPref(btn.dataset.waPref));
   });
-  document.getElementById("top-back-btn").addEventListener("click", () => handleBackNavigation(true));
   document.getElementById("lang-toggle-btn").addEventListener("click", toggleLang);
   document.getElementById("auth-lang-btn").addEventListener("click", toggleLang);
+  document.getElementById("guide-lang-btn").addEventListener("click", toggleLang);
+  document.querySelectorAll(".collapsible-header[data-toggle-card]").forEach((btn) => {
+    btn.addEventListener("click", () => toggleSettingsCard(btn.dataset.toggleCard));
+  });
 
   // Top-Right Help? Support Popover + Contextual Guide Tabs
   document.getElementById("help-menu-btn").addEventListener("click", toggleHelpPopover);
@@ -3436,7 +3606,7 @@ function wireEvents() {
     state.pendingGoogleUser = null;
     state.profile = null;
     state.taxonomy = { groups: {} };
-    state.invoiceConfig = getDefaultInvoiceConfig();
+    state.invoiceConfig = getDefaultInvoiceConfig("");
     state.items = [];
     state.sales = [];
     state.stagedModule = null;
@@ -3584,7 +3754,10 @@ function wireEvents() {
     document.getElementById("misc-name").value = "";
     document.getElementById("misc-price").value = "";
     document.getElementById("misc-qty").value = 1;
-    document.getElementById("misc-unit").value = "pcs";
+    const units = getAvailableUnits();
+    const miscUnitSel = document.getElementById("misc-unit");
+    miscUnitSel.innerHTML = units.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join("");
+    miscUnitSel.value = units.includes("pcs") ? "pcs" : units[0];
     document.getElementById("misc-modal").classList.remove("hidden");
     setTimeout(() => document.getElementById("misc-name").focus(), 60);
   };
@@ -3652,6 +3825,54 @@ function wireEvents() {
   document.getElementById("open-add-item-btn").addEventListener("click", () => openItemModal(null));
   document.getElementById("close-item-modal").addEventListener("click", () => document.getElementById("item-modal").classList.add("hidden"));
   document.getElementById("cancel-item-modal").addEventListener("click", () => document.getElementById("item-modal").classList.add("hidden"));
+
+  // Custom Unit creation inside Add/Edit Item Modal
+  document.getElementById("toggle-add-unit-btn").addEventListener("click", () => {
+    const box = document.getElementById("custom-unit-inline");
+    box.classList.toggle("hidden");
+    if (!box.classList.contains("hidden")) {
+      document.getElementById("new-unit-input").focus();
+    }
+  });
+
+  const handleAddCustomUnit = async () => {
+    const inp = document.getElementById("new-unit-input");
+    const newUnit = inp.value.trim();
+    if (!newUnit || !state.user) return;
+    const currentUnits = getAvailableUnits();
+    const existingMatch = currentUnits.find((u) => u.toLowerCase() === newUnit.toLowerCase());
+    const sel = document.getElementById("item-unit");
+    if (existingMatch) {
+      sel.value = existingMatch;
+      document.getElementById("custom-unit-inline").classList.add("hidden");
+      inp.value = "";
+      showToast(t("toastUnitExists"), true);
+      return;
+    }
+    const saveBtn = document.getElementById("save-new-unit-btn");
+    saveBtn.disabled = true;
+    try {
+      const updatedUnits = Array.from(new Set([...currentUnits, newUnit]));
+      await setDoc(doc(db, `stores/${state.user.uid}/meta/profile`), { units: updatedUnits }, { merge: true });
+      if (state.profile) state.profile.units = updatedUnits;
+      sel.innerHTML = updatedUnits.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join("");
+      sel.value = newUnit;
+      inp.value = "";
+      document.getElementById("custom-unit-inline").classList.add("hidden");
+      showToast(t("toastUnitAdded"));
+    } catch (err) {
+      showToast(err.message || t("toastActionError"), true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+  document.getElementById("save-new-unit-btn").addEventListener("click", handleAddCustomUnit);
+  document.getElementById("new-unit-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleAddCustomUnit();
+    }
+  });
 
   ["item-price", "item-cost-price", "item-min-price", "item-auto-disc-type", "item-auto-disc-val"].forEach((id) => {
     document.getElementById(id).addEventListener("input", updateItemModalPricingHint);
@@ -3798,30 +4019,74 @@ function wireEvents() {
   });
   document.getElementById("danger-execute-btn").addEventListener("click", executeDangerAction);
 
-  // Settings: Store Type Switch (for empty stores)
+  // Settings: Store Type Switch (for empty stores — supports built-in presets AND pre-made modules!)
   document.getElementById("apply-store-type-btn").addEventListener("click", async (e) => {
     if (state.items.length > 0 || !state.user) return;
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
       const uid = state.user.uid;
-      const preset = getPreset(state.settingsSelectedPreset);
-      const batch = writeBatch(db);
-      batch.set(
-        doc(db, `stores/${uid}/meta/profile`),
-        {
-          shopType: preset.id,
-          units: preset.units,
-          hasSizeTag: preset.hasSizeTag,
-          sizeOptions: preset.sizeOptions,
-          customIcon: ""
-        },
-        { merge: true }
-      );
-      batch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: preset.groups });
-      batch.set(doc(db, `stores/${uid}`), { shopType: preset.id, updatedAt: serverTimestamp() }, { merge: true });
-      await batch.commit();
-      showToast(t("toastStoreTypeChanged"));
+      const chosen = state.settingsSelectedPreset;
+      const mod = await fetchOnlineModuleByTypeId(chosen);
+
+      if (mod) {
+        const metaBatch = writeBatch(db);
+        metaBatch.set(
+          doc(db, `stores/${uid}/meta/profile`),
+          {
+            shopType: "custom",
+            moduleId: mod.id,
+            customShopTypeName: mod.name,
+            customIcon: mod.icon,
+            units: mod.units,
+            hasSizeTag: mod.hasSizeTag,
+            sizeOptions: mod.sizeOptions
+          },
+          { merge: true }
+        );
+        metaBatch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: mod.groups });
+        metaBatch.set(
+          doc(db, `stores/${uid}`),
+          { shopType: "custom", moduleId: mod.id, customShopTypeName: mod.name, customIcon: mod.icon, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        await metaBatch.commit();
+
+        const itemsCol = collection(db, `stores/${uid}/items`);
+        for (let i = 0; i < mod.items.length; i += 450) {
+          const chunk = mod.items.slice(i, i + 450);
+          const itemBatch = writeBatch(db);
+          for (const it of chunk) {
+            itemBatch.set(doc(itemsCol), { ...it, updatedAt: serverTimestamp() });
+          }
+          await itemBatch.commit();
+        }
+        showToast(t("toastModuleImported"));
+      } else {
+        const preset = getPreset(chosen);
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, `stores/${uid}/meta/profile`),
+          {
+            shopType: preset.id,
+            moduleId: "",
+            customShopTypeName: null,
+            units: preset.units,
+            hasSizeTag: preset.hasSizeTag,
+            sizeOptions: preset.sizeOptions,
+            customIcon: ""
+          },
+          { merge: true }
+        );
+        batch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: preset.groups });
+        batch.set(
+          doc(db, `stores/${uid}`),
+          { shopType: preset.id, moduleId: "", customShopTypeName: null, customIcon: "", updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        await batch.commit();
+        showToast(t("toastStoreTypeChanged"));
+      }
     } catch (err) {
       showToast(err.message || t("toastActionError"), true);
     } finally {
@@ -4032,6 +4297,7 @@ initSupportContactLinks();
 setLang(getLang());
 renderShopPresetPicker();
 renderGooglePresetPicker();
+loadOnlineModulesCatalog();
 wireEvents();
 initBackButtonSupport();
 

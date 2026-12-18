@@ -119,9 +119,6 @@
     <div class="main-area">
       <header class="top-bar">
         <div class="shop-pill">
-          <button type="button" class="icon-btn top-back-btn hidden" id="top-back-btn" title="Back" aria-label="Back">
-            <span class="material-symbols-rounded">arrow_back</span>
-          </button>
           <div class="shop-pill-icon"><span class="material-symbols-rounded" id="top-shop-icon">storefront</span></div>
           <div style="min-width:0;">
             <div class="shop-pill-name" id="top-shop-name">SarthiPOS</div>
@@ -129,21 +126,25 @@
           </div>
         </div>
         <div class="top-actions">
-          <button type="button" class="icon-btn" id="lang-toggle-btn" title="English / Hindi">
-            <span id="lang-toggle-label">हिं</span>
-          </button>
-          <button type="button" class="icon-btn" id="display-toggle-btn" title="Display Settings">
-            <span class="material-symbols-rounded">palette</span>
-          </button>
-          <button type="button" class="help-top-btn" id="help-menu-btn" title="Help & Support">
-            <span class="material-symbols-rounded" style="font-size:17px;">support_agent</span>
-            <span data-i18n="helpTopBtn">Help?</span>
-          </button>
-          <button type="button" class="icon-btn" id="logout-btn" title="Logout">
-            <span class="material-symbols-rounded">logout</span>
+          <button type="button" class="icon-btn" id="display-toggle-btn" title="Menu & Display" aria-label="Menu & Display">
+            <span class="material-symbols-rounded">more_vert</span>
           </button>
         </div>
       </header>
+
+      <!-- Floating Compact Top-Right Utility Bar (Language + Help?) -->
+      <div class="floating-utility-bar">
+        <div class="floating-utility-pills">
+          <button type="button" class="mini-float-btn" id="lang-toggle-btn" title="English / Hindi">
+            <span class="material-symbols-rounded" style="font-size:14px;">translate</span>
+            <span id="lang-toggle-label">हिं</span>
+          </button>
+          <button type="button" class="mini-float-btn help-accent" id="help-menu-btn" title="Help & Support">
+            <span class="material-symbols-rounded" style="font-size:14px;">support_agent</span>
+            <span data-i18n="helpTopBtn">Help?</span>
+          </button>
+        </div>
+      </div>
 
       <main class="content-wrap">
         <!-- TAB 1: HOME (DAY/MONTH REPORT + SMART 4 KPIS + LIVE INVENTORY + BILLS LOG) -->
@@ -200,7 +201,7 @@
             </div>
 
             <!-- Card 4: Stock Alerts & Stock Valuation -->
-            <div class="kpi-card accent-warn clickable" id="kpi-low-stock-card">
+            <div class="kpi-card clickable" id="kpi-low-stock-card">
               <div class="kpi-label"><span class="material-symbols-rounded">warning</span><span data-i18n="stockAlertsTitle">Stock Alerts</span></div>
               <div class="kpi-value" id="kpi-low-stock">0</div>
               <div class="kpi-sub" id="kpi-stock-breakdown">0 Out • 0 Low</div>
@@ -400,7 +401,7 @@
           </div>
         </section>
 
-        <!-- TAB 4: SETTINGS (STORE TYPE + IMPORTABLE MODULES + INVOICE & POS SETUP) -->
+        <!-- TAB 4: SETTINGS (REORDERED COLLAPSIBLE CARDS: 1+2 PAIR, 3, 4, 5 EXCLUSIVE) -->
         <section id="view-settings" class="view-section hidden pop-in">
           <div class="section-head">
             <div>
@@ -412,160 +413,209 @@
             </div>
           </div>
 
-          <div class="settings-top-grid">
-            <!-- Card A: Switch Store Type (when inventory is empty) -->
-            <div class="panel-card" style="margin-bottom:0;">
-              <h3 class="section-title" style="font-size:1.05rem;margin-bottom:8px;" data-i18n="storeProfileCardTitle">Store Type & Quick Setup</h3>
-              <p id="settings-store-type-note" class="field-hint hidden" style="margin-bottom:10px;color:var(--md-warn);font-weight:700;" data-i18n="storeTypeLockedNote"></p>
-              <div id="settings-preset-grid" class="preset-grid"></div>
-              <button type="button" class="btn btn-tonal btn-sm" id="apply-store-type-btn" style="margin-top:12px;" data-i18n="changeStoreTypeBtn">Apply Selected Store Type</button>
+          <div class="settings-stack">
+            <!-- PAIR: Card 1 (Invoice PDF & POS Preferences) + Card 2 (Live Invoice Preview) — Can Open Simultaneously -->
+            <div class="settings-pair-grid both-open" id="settings-pair-grid">
+              <!-- CARD 1: INVOICE PDF & POS PREFERENCES -->
+              <div class="panel-card collapsible-card is-open" id="settings-card-1" data-settings-card="1">
+                <button type="button" class="collapsible-header" data-toggle-card="1" aria-expanded="true">
+                  <span class="collapsible-title-wrap">
+                    <span class="material-symbols-rounded">receipt_long</span>
+                    <span class="section-title" style="font-size:1.02rem;" data-i18n="customizeInvoiceTitle">Invoice PDF & POS Preferences</span>
+                  </span>
+                  <span class="material-symbols-rounded collapsible-chevron">expand_more</span>
+                </button>
+                <div class="collapsible-body">
+                  <form id="invoice-config-form" style="padding-top:10px;">
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="inv-shop-name" data-i18n="invShopName">Store Name (shown on Home & Invoice)</label>
+                        <input type="text" id="inv-shop-name" />
+                      </div>
+                      <div class="field">
+                        <label for="inv-tagline" data-i18n="invTagline">Tagline / Subtitle</label>
+                        <input type="text" id="inv-tagline" />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="inv-address" data-i18n="invAddress">Shop Address</label>
+                      <input type="text" id="inv-address" />
+                    </div>
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="inv-phone" data-i18n="invPhone">Phone Number</label>
+                        <input type="tel" id="inv-phone" />
+                      </div>
+                      <div class="field">
+                        <label for="inv-gstin" data-i18n="invGstin">GSTIN / Reg No.</label>
+                        <input type="text" id="inv-gstin" />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="inv-upi" data-i18n="invUpi">UPI ID</label>
+                      <input type="text" id="inv-upi" placeholder="shop@upi" />
+                    </div>
+                    <div class="field">
+                      <label for="inv-no-mode" data-i18n="invNoModeLabel">Invoice Number Format</label>
+                      <select id="inv-no-mode">
+                        <option value="smart" data-i18n="invModeSmart">Smart (Initials-DDMMYYYY-HHMMSS)</option>
+                        <option value="sequential" data-i18n="invModeSeq">Sequential (Prefix + Number)</option>
+                      </select>
+                      <div class="smart-inv-preview-pill" id="smart-inv-preview-pill">SP-18122026-203000</div>
+                    </div>
+                    <div class="form-grid-2 keep-row">
+                      <div class="field">
+                        <label for="inv-prefix" data-i18n="invPrefix">Prefix</label>
+                        <input type="text" id="inv-prefix" placeholder="Auto (Shop Initials)" />
+                      </div>
+                      <div class="field" id="inv-next-no-wrap">
+                        <label for="inv-next-no" data-i18n="invNextNo">Next No.</label>
+                        <input type="number" id="inv-next-no" min="1" />
+                      </div>
+                    </div>
+                    <div class="field-hint" id="inv-initials-hint" style="margin:-8px 0 12px;" data-i18n="invInitialsHint">Leave blank to auto-use Shop Initials (Smart: GP-18122026-193014 • Sequential: GP-1001)</div>
+                    <div class="field">
+                      <label for="inv-disc-presets" data-i18n="invDiscPresets">Quick Preset Discount % Buttons (comma separated)</label>
+                      <input type="text" id="inv-disc-presets" placeholder="0, 5, 10, 15, 20" />
+                      <div class="field-hint" data-i18n="invDiscPresetsHint">Used on POS item & bill discount pills (e.g. 0, 5, 10, 15, 20)</div>
+                    </div>
+                    <div class="field">
+                      <label data-i18n="waAppPrefLabel">WhatsApp App for Sending Bills</label>
+                      <div class="wa-pref-bar">
+                        <button type="button" class="wa-pref-btn active" data-wa-pref="ask" data-i18n="waPrefAsk">Ask Every Time</button>
+                        <button type="button" class="wa-pref-btn" data-wa-pref="whatsapp" data-i18n="waPrefStandard">WhatsApp</button>
+                        <button type="button" class="wa-pref-btn" data-wa-pref="business" data-i18n="waPrefBusiness">WA Business</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="inv-footer" data-i18n="invFooter">Footer / Thank You Note</label>
+                      <textarea id="inv-footer" rows="2"></textarea>
+                    </div>
+
+                    <label style="font-size:0.85rem;font-weight:800;color:var(--md-on-surface-variant);" data-i18n="showOnInvoice">Show / Hide on Invoice</label>
+                    <div class="toggles-grid">
+                      <label class="switch-pill"><span data-i18n="toggleTagline">Tagline</span><input type="checkbox" id="tg-tagline" /></label>
+                      <label class="switch-pill"><span data-i18n="toggleAddress">Address</span><input type="checkbox" id="tg-address" /></label>
+                      <label class="switch-pill"><span data-i18n="togglePhone">Phone</span><input type="checkbox" id="tg-phone" /></label>
+                      <label class="switch-pill"><span data-i18n="toggleGstin">GSTIN</span><input type="checkbox" id="tg-gstin" /></label>
+                      <label class="switch-pill"><span data-i18n="toggleUpi">UPI ID</span><input type="checkbox" id="tg-upi" /></label>
+                      <label class="switch-pill"><span data-i18n="toggleCustomer">Customer</span><input type="checkbox" id="tg-customer" /></label>
+                      <label class="switch-pill"><span data-i18n="togglePayment">Payment</span><input type="checkbox" id="tg-payment" /></label>
+                      <label class="switch-pill"><span data-i18n="toggleDiscounts">MRP & Discounts</span><input type="checkbox" id="tg-discounts" /></label>
+                      <label class="switch-pill"><span data-i18n="toggleFooter">Footer Note</span><input type="checkbox" id="tg-footer" /></label>
+                    </div>
+
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                      <button type="submit" class="btn btn-primary" id="save-invoice-btn">
+                        <span class="material-symbols-rounded">save</span>
+                        <span data-i18n="saveInvoiceSettings">Save Settings</span>
+                      </button>
+                      <button type="button" class="btn btn-tonal" id="test-invoice-pdf-btn">
+                        <span class="material-symbols-rounded">picture_as_pdf</span>
+                        <span data-i18n="testPdfBtn">Test Preview PDF</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+
+              <!-- CARD 2: LIVE INVOICE PREVIEW -->
+              <div class="panel-card collapsible-card is-open" id="settings-card-2" data-settings-card="2">
+                <button type="button" class="collapsible-header" data-toggle-card="2" aria-expanded="true">
+                  <span class="collapsible-title-wrap">
+                    <span class="material-symbols-rounded">preview</span>
+                    <span class="section-title" style="font-size:1.02rem;" data-i18n="livePreviewTitle">Live Invoice Preview</span>
+                  </span>
+                  <span class="material-symbols-rounded collapsible-chevron">expand_more</span>
+                </button>
+                <div class="collapsible-body">
+                  <div id="invoice-live-preview" style="padding-top:10px;"></div>
+                </div>
+              </div>
             </div>
 
-            <!-- Card B: Importable Shop-Type Modules (.json + Online Catalog + Export) -->
-            <div class="panel-card" style="margin-bottom:0;">
-              <h3 class="section-title" style="font-size:1.05rem;margin-bottom:4px;" data-i18n="modulesCardTitle">Shop-Type Modules (.json)</h3>
-              <p style="font-size:0.82rem;color:var(--md-on-surface-variant);margin-bottom:12px;" data-i18n="modulesCardSub">Import ready-made category & starter item packs, or export your store as a reusable module.</p>
-              <input type="file" id="module-file-input" accept=".json,application/json" class="hidden" />
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-sm" id="upload-module-btn">
-                  <span class="material-symbols-rounded" style="font-size:18px;">upload_file</span>
-                  <span data-i18n="uploadModuleBtn">Upload Module (.json)</span>
-                </button>
-                <button type="button" class="btn btn-outline btn-sm" id="export-module-btn">
-                  <span class="material-symbols-rounded" style="font-size:18px;">file_export</span>
-                  <span data-i18n="exportModuleBtn">Export My Store as Module</span>
-                </button>
-              </div>
-
-              <!-- Staged Module Preview -->
-              <div id="module-preview-box" class="module-preview-box hidden">
-                <div style="font-weight:800;font-size:0.92rem;" id="module-preview-name"></div>
-                <div style="font-size:0.78rem;margin:4px 0 10px;" id="module-preview-stats"></div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-primary btn-sm" id="module-import-merge-btn" data-i18n="moduleMergeBtn">Merge (Keep Existing)</button>
-                  <button type="button" class="btn btn-tonal btn-sm" id="module-import-replace-btn" data-i18n="moduleReplaceBtn">Replace Groups (Empty Store)</button>
-                  <button type="button" class="btn btn-outline btn-sm" id="module-import-cancel-btn" data-i18n="cancelBtn">Cancel</button>
-                </div>
-              </div>
-
-              <!-- Auto-loaded GitHub Pages /modules/index.json gallery -->
-              <div id="online-modules-wrap" class="hidden" style="margin-top:14px;">
-                <div style="font-size:0.8rem;font-weight:800;color:var(--md-on-surface-variant);" data-i18n="onlineModulesTitle">Available Online Modules</div>
-                <div id="online-modules-list" class="online-modules-list"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="invoice-editor-grid">
-            <form id="invoice-config-form" class="panel-card">
-              <h3 class="section-title" style="font-size:1.05rem;margin-bottom:12px;" data-i18n="customizeInvoiceTitle">Invoice PDF & POS Preferences</h3>
-              <div class="form-grid-2">
-                <div class="field">
-                  <label for="inv-shop-name" data-i18n="invShopName">Store Name (shown on Home & Invoice)</label>
-                  <input type="text" id="inv-shop-name" />
-                </div>
-                <div class="field">
-                  <label for="inv-tagline" data-i18n="invTagline">Tagline / Subtitle</label>
-                  <input type="text" id="inv-tagline" />
-                </div>
-              </div>
-              <div class="field">
-                <label for="inv-address" data-i18n="invAddress">Shop Address</label>
-                <input type="text" id="inv-address" />
-              </div>
-              <div class="form-grid-2">
-                <div class="field">
-                  <label for="inv-phone" data-i18n="invPhone">Phone Number</label>
-                  <input type="tel" id="inv-phone" />
-                </div>
-                <div class="field">
-                  <label for="inv-gstin" data-i18n="invGstin">GSTIN / Reg No.</label>
-                  <input type="text" id="inv-gstin" />
-                </div>
-              </div>
-              <div class="field">
-                <label for="inv-upi" data-i18n="invUpi">UPI ID</label>
-                <input type="text" id="inv-upi" placeholder="shop@upi" />
-              </div>
-              <div class="field">
-                <label for="inv-no-mode" data-i18n="invNoModeLabel">Invoice Number Format</label>
-                <select id="inv-no-mode">
-                  <option value="smart" data-i18n="invModeSmart">Smart (Initials-DDMMYYYY-HHMMSS)</option>
-                  <option value="sequential" data-i18n="invModeSeq">Sequential (Prefix + Number)</option>
-                </select>
-                <div class="smart-inv-preview-pill" id="smart-inv-preview-pill">SP-18122026-203000</div>
-              </div>
-              <div class="form-grid-2 keep-row">
-                <div class="field">
-                  <label for="inv-prefix" data-i18n="invPrefix">Prefix</label>
-                  <input type="text" id="inv-prefix" placeholder="Auto (e.g. GP)" />
-                </div>
-                <div class="field" id="inv-next-no-wrap">
-                  <label for="inv-next-no" data-i18n="invNextNo">Next No.</label>
-                  <input type="number" id="inv-next-no" min="1" />
-                </div>
-              </div>
-              <div class="field-hint" id="inv-initials-hint" style="margin:-8px 0 12px;" data-i18n="invInitialsHint">Leave blank to auto-use Shop Name initials (e.g. GP-18122026-193014)</div>
-              <div class="field">
-                <label for="inv-disc-presets" data-i18n="invDiscPresets">Quick Preset Discount % Buttons (comma separated)</label>
-                <input type="text" id="inv-disc-presets" placeholder="0, 5, 10, 15, 20" />
-                <div class="field-hint" data-i18n="invDiscPresetsHint">Used on POS item & bill discount pills (e.g. 0, 5, 10, 15, 20)</div>
-              </div>
-              <div class="field">
-                <label data-i18n="waAppPrefLabel">WhatsApp App for Sending Bills</label>
-                <div class="wa-pref-bar">
-                  <button type="button" class="wa-pref-btn active" data-wa-pref="ask" data-i18n="waPrefAsk">Ask Every Time</button>
-                  <button type="button" class="wa-pref-btn" data-wa-pref="whatsapp" data-i18n="waPrefStandard">WhatsApp</button>
-                  <button type="button" class="wa-pref-btn" data-wa-pref="business" data-i18n="waPrefBusiness">WA Business</button>
-                </div>
-              </div>
-              <div class="field">
-                <label for="inv-footer" data-i18n="invFooter">Footer / Thank You Note</label>
-                <textarea id="inv-footer" rows="2"></textarea>
-              </div>
-
-              <label style="font-size:0.85rem;font-weight:800;color:var(--md-on-surface-variant);" data-i18n="showOnInvoice">Show / Hide on Invoice</label>
-              <div class="toggles-grid">
-                <label class="switch-pill"><span data-i18n="toggleTagline">Tagline</span><input type="checkbox" id="tg-tagline" /></label>
-                <label class="switch-pill"><span data-i18n="toggleAddress">Address</span><input type="checkbox" id="tg-address" /></label>
-                <label class="switch-pill"><span data-i18n="togglePhone">Phone</span><input type="checkbox" id="tg-phone" /></label>
-                <label class="switch-pill"><span data-i18n="toggleGstin">GSTIN</span><input type="checkbox" id="tg-gstin" /></label>
-                <label class="switch-pill"><span data-i18n="toggleUpi">UPI ID</span><input type="checkbox" id="tg-upi" /></label>
-                <label class="switch-pill"><span data-i18n="toggleCustomer">Customer</span><input type="checkbox" id="tg-customer" /></label>
-                <label class="switch-pill"><span data-i18n="togglePayment">Payment</span><input type="checkbox" id="tg-payment" /></label>
-                <label class="switch-pill"><span data-i18n="toggleDiscounts">MRP & Discounts</span><input type="checkbox" id="tg-discounts" /></label>
-                <label class="switch-pill"><span data-i18n="toggleFooter">Footer Note</span><input type="checkbox" id="tg-footer" /></label>
-              </div>
-
-              <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                <button type="submit" class="btn btn-primary" id="save-invoice-btn">
-                  <span class="material-symbols-rounded">save</span>
-                  <span data-i18n="saveInvoiceSettings">Save Settings</span>
-                </button>
-                <button type="button" class="btn btn-tonal" id="test-invoice-pdf-btn">
-                  <span class="material-symbols-rounded">picture_as_pdf</span>
-                  <span data-i18n="testPdfBtn">Test Preview PDF</span>
-                </button>
-              </div>
-            </form>
-
-            <div class="panel-card">
-              <h3 class="section-title" style="font-size:1rem;margin-bottom:12px;" data-i18n="livePreviewTitle">Live Invoice Preview</h3>
-              <div id="invoice-live-preview"></div>
-            </div>
-          </div>
-
-          <!-- DANGER ZONE: CLEAR ALL DATA (RESET STORE) -->
-          <div class="panel-card danger-zone-card" style="margin-top:18px;">
-            <div class="section-head" style="margin-bottom:6px;">
-              <div>
-                <h3 class="section-title" style="font-size:1.05rem;color:var(--md-error);" data-i18n="dangerZoneTitle">Danger Zone — Reset Store</h3>
-                <p style="font-size:0.84rem;color:var(--md-on-surface-variant);margin-top:3px;" data-i18n="dangerZoneSub">Permanently wipe inventory, bills, and reports. Download CSV/Module backups first.</p>
-              </div>
-              <button type="button" class="btn btn-danger" id="reset-all-data-btn">
-                <span class="material-symbols-rounded" style="font-size:18px;">restart_alt</span>
-                <span data-i18n="resetStoreBtn">Clear All Data (Reset)</span>
+            <!-- CARD 3: STORE TYPE & QUICK SETUP (Hides cards & button when inventory is not empty) -->
+            <div class="panel-card collapsible-card" id="settings-card-3" data-settings-card="3">
+              <button type="button" class="collapsible-header" data-toggle-card="3" aria-expanded="false">
+                <span class="collapsible-title-wrap">
+                  <span class="material-symbols-rounded">storefront</span>
+                  <span class="section-title" style="font-size:1.02rem;" data-i18n="storeProfileCardTitle">Store Type & Quick Setup</span>
+                </span>
+                <span class="material-symbols-rounded collapsible-chevron">expand_more</span>
               </button>
+              <div class="collapsible-body">
+                <div style="padding-top:10px;">
+                  <p id="settings-store-type-note" class="field-hint hidden" style="margin-bottom:4px;color:var(--md-warn);font-weight:700;font-size:0.88rem;" data-i18n="storeTypeLockedNote"></p>
+                  <div id="settings-store-type-controls">
+                    <div id="settings-preset-grid" class="preset-grid"></div>
+                    <button type="button" class="btn btn-tonal btn-sm" id="apply-store-type-btn" style="margin-top:12px;" data-i18n="changeStoreTypeBtn">Apply Selected Store Type</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- CARD 4: SHOP-TYPE MODULES -->
+            <div class="panel-card collapsible-card" id="settings-card-4" data-settings-card="4">
+              <button type="button" class="collapsible-header" data-toggle-card="4" aria-expanded="false">
+                <span class="collapsible-title-wrap">
+                  <span class="material-symbols-rounded">extension</span>
+                  <span class="section-title" style="font-size:1.02rem;" data-i18n="modulesCardTitle">Shop-Type Modules (.json)</span>
+                </span>
+                <span class="material-symbols-rounded collapsible-chevron">expand_more</span>
+              </button>
+              <div class="collapsible-body">
+                <div style="padding-top:10px;">
+                  <p style="font-size:0.84rem;color:var(--md-on-surface-variant);margin-bottom:12px;" data-i18n="modulesCardSub">Import ready-made category & starter item packs, or export your store as a reusable module.</p>
+                  <input type="file" id="module-file-input" accept=".json,application/json" class="hidden" />
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-primary btn-sm" id="upload-module-btn">
+                      <span class="material-symbols-rounded" style="font-size:18px;">upload_file</span>
+                      <span data-i18n="uploadModuleBtn">Upload Module (.json)</span>
+                    </button>
+                    <button type="button" class="btn btn-outline btn-sm" id="export-module-btn">
+                      <span class="material-symbols-rounded" style="font-size:18px;">file_export</span>
+                      <span data-i18n="exportModuleBtn">Export My Store as Module</span>
+                    </button>
+                  </div>
+
+                  <!-- Staged Module Preview -->
+                  <div id="module-preview-box" class="module-preview-box hidden">
+                    <div style="font-weight:800;font-size:0.92rem;" id="module-preview-name"></div>
+                    <div style="font-size:0.8rem;margin:4px 0 10px;" id="module-preview-stats"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-primary btn-sm" id="module-import-merge-btn" data-i18n="moduleMergeBtn">Merge (Keep Existing)</button>
+                      <button type="button" class="btn btn-tonal btn-sm" id="module-import-replace-btn" data-i18n="moduleReplaceBtn">Replace Groups (Empty Store)</button>
+                      <button type="button" class="btn btn-outline btn-sm" id="module-import-cancel-btn" data-i18n="cancelBtn">Cancel</button>
+                    </div>
+                  </div>
+
+                  <!-- Auto-loaded GitHub Pages /modules/index.json gallery -->
+                  <div id="online-modules-wrap" class="hidden" style="margin-top:14px;">
+                    <div style="font-size:0.82rem;font-weight:800;color:var(--md-on-surface-variant);" data-i18n="onlineModulesTitle">Available Online Modules</div>
+                    <div id="online-modules-list" class="online-modules-list"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- CARD 5: DANGER ZONE — RESET STORE -->
+            <div class="panel-card danger-zone-card collapsible-card" id="settings-card-5" data-settings-card="5">
+              <button type="button" class="collapsible-header" data-toggle-card="5" aria-expanded="false">
+                <span class="collapsible-title-wrap">
+                  <span class="material-symbols-rounded">warning</span>
+                  <span class="section-title" style="font-size:1.02rem;color:var(--md-error);" data-i18n="dangerZoneTitle">Danger Zone — Reset Store</span>
+                </span>
+                <span class="material-symbols-rounded collapsible-chevron">expand_more</span>
+              </button>
+              <div class="collapsible-body">
+                <div style="padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                  <p style="font-size:0.86rem;color:var(--md-on-surface-variant);flex:1;min-width:200px;" data-i18n="dangerZoneSub">Permanently wipe inventory, bills, and reports. Download CSV/Module backups first.</p>
+                  <button type="button" class="btn btn-danger" id="reset-all-data-btn">
+                    <span class="material-symbols-rounded" style="font-size:18px;">restart_alt</span>
+                    <span data-i18n="resetStoreBtn">Clear All Data (Reset)</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -653,7 +703,7 @@
                   <div class="pay-split-row udhaar-row"><span data-i18n="udhaar">Udhaar</span><span id="admin-kpi-udhaar">₹0</span></div>
                 </div>
               </div>
-              <div class="kpi-card accent-warn">
+              <div class="kpi-card" id="admin-kpi-low-stock-card">
                 <div class="kpi-label"><span class="material-symbols-rounded">warning</span><span data-i18n="stockAlertsTitle">Stock Alerts</span></div>
                 <div class="kpi-value" id="admin-kpi-low-stock">0</div>
                 <div class="kpi-sub" id="admin-kpi-stock-breakdown">0 Out • 0 Low</div>
@@ -752,7 +802,14 @@
           </div>
           <div class="field">
             <label for="item-unit" data-i18n="unitLabel">Unit</label>
-            <select id="item-unit"></select>
+            <div class="unit-select-row">
+              <select id="item-unit"></select>
+              <button type="button" class="btn btn-tonal btn-sm" id="toggle-add-unit-btn" data-i18n="addNewUnitBtn">+ Unit</button>
+            </div>
+            <div id="custom-unit-inline" class="custom-unit-inline hidden">
+              <input type="text" id="new-unit-input" maxlength="20" data-i18n-placeholder="newUnitPlaceholder" placeholder="e.g. dozen, tray, meter" />
+              <button type="button" class="btn btn-primary btn-sm" id="save-new-unit-btn" data-i18n="addUnitConfirm">Add</button>
+            </div>
           </div>
         </div>
         <div class="form-grid-2">
@@ -819,7 +876,7 @@
         </div>
         <div class="field">
           <label for="misc-unit" data-i18n="unitLabel">Unit</label>
-          <input type="text" id="misc-unit" value="pcs" />
+          <select id="misc-unit"></select>
         </div>
         <div class="modal-actions">
           <button type="submit" class="btn btn-primary" data-i18n="miscAddConfirm">Add to Bill</button>
@@ -925,7 +982,12 @@
     <div class="modal-card" style="max-width:480px;">
       <div class="modal-head">
         <h3 class="section-title" id="help-modal-title">Help</h3>
-        <button type="button" class="icon-btn" id="close-help-modal"><span class="material-symbols-rounded">close</span></button>
+        <div class="guide-head-actions">
+          <button type="button" class="guide-lang-btn" id="guide-lang-btn" title="Switch Language">
+            <span id="guide-lang-label">हिं</span>
+          </button>
+          <button type="button" class="icon-btn" id="close-help-modal"><span class="material-symbols-rounded">close</span></button>
+        </div>
       </div>
       <div id="guide-tabs-bar" class="guide-tabs-bar">
         <button type="button" class="chip guide-tab-pill" data-guide-tab="home" data-i18n="navHome">Home</button>
@@ -1042,7 +1104,7 @@
   <div id="display-popover-backdrop" class="display-popover-backdrop hidden"></div>
   <div id="display-popover" class="display-popover hidden" role="dialog" aria-label="Display Settings">
     <div class="display-pop-head">
-      <span data-i18n="displaySettingsTitle">Display Settings</span>
+      <span data-i18n="moreMenuTitle">Menu & Display</span>
       <button type="button" class="icon-btn" id="close-display-popover" style="width:32px;height:32px;">
         <span class="material-symbols-rounded" style="font-size:18px;">close</span>
       </button>
@@ -1067,6 +1129,13 @@
         <button type="button" class="display-seg-btn active" data-font-pick="md" data-i18n="fontMedium">Medium</button>
         <button type="button" class="display-seg-btn" data-font-pick="lg" data-i18n="fontLarge">Large</button>
       </div>
+    </div>
+    <div id="menu-logout-wrap" class="hidden">
+      <div class="display-pop-divider"></div>
+      <button type="button" class="btn btn-danger btn-full btn-sm" id="logout-btn">
+        <span class="material-symbols-rounded" style="font-size:18px;">logout</span>
+        <span data-i18n="logout">Logout</span>
+      </button>
     </div>
   </div>
 

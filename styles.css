@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v9) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v10) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -2434,4 +2434,267 @@ body.sheet-open {
     padding: 0 10px;
     font-size: 0.8rem;
   }
+}
+
+
+/* =========================================================
+   v10 UI POLISH: LOGIN OVERFLOW FIX, FLOATING LANG/HELP BAR,
+   CLEAN TOP HEADER WITH ⋮ MENU, COLLAPSIBLE SETTINGS, CUSTOM UNIT
+   ========================================================= */
+
+/* 1. Auth Header Mobile Overflow Fix (never clips outside login card) */
+.auth-header {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 8px;
+}
+
+.auth-header .brand-mark {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.auth-header .brand-mark > div:last-child {
+  min-width: 0;
+}
+
+.auth-header .top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  max-width: 100%;
+}
+
+.auth-header .help-top-btn {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+}
+
+.auth-header .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+/* 2. Clean Main Top Bar (Shop Name gets full space, only ⋮ on right) */
+.top-bar {
+  padding: 10px 14px;
+}
+
+.shop-pill {
+  flex: 1;
+  min-width: 0;
+}
+
+.shop-pill-name {
+  font-size: 1.08rem;
+}
+
+/* Floating Compact Language + Help? Dock right under the header (top-right) */
+.floating-utility-bar {
+  position: sticky;
+  top: 63px;
+  z-index: 26;
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 14px 0;
+  margin-bottom: -4px;
+  pointer-events: none;
+}
+
+.floating-utility-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--md-surface-card) 86%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  padding: 4px 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--shadow-sm);
+}
+
+.mini-float-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--md-surface-high);
+  color: var(--md-on-surface);
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.76rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.16s var(--spring), background 0.18s;
+}
+
+.mini-float-btn:active {
+  transform: scale(0.93);
+}
+
+.mini-float-btn.help-accent {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+/* More (⋮) Popover Logout Footer */
+.display-pop-divider {
+  height: 1px;
+  background: var(--md-outline-variant);
+  margin: 12px 0;
+}
+
+/* 3. Collapsible Settings Accordion Cards */
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-pair-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (min-width: 900px) {
+  .settings-pair-grid.both-open {
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  }
+}
+
+.collapsible-card {
+  padding: 0 !important;
+  overflow: hidden;
+  margin-bottom: 0 !important;
+}
+
+.collapsible-header {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 15px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: background 0.18s;
+}
+
+.collapsible-header:hover {
+  background: color-mix(in srgb, var(--md-surface-high) 45%, transparent);
+}
+
+.collapsible-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.collapsible-title-wrap .material-symbols-rounded {
+  color: var(--md-primary);
+  font-size: 21px;
+  flex-shrink: 0;
+}
+
+.danger-zone-card .collapsible-title-wrap .material-symbols-rounded {
+  color: var(--md-error);
+}
+
+.collapsible-chevron {
+  color: var(--md-on-surface-variant);
+  transition: transform 0.24s var(--spring);
+  flex-shrink: 0;
+}
+
+.collapsible-card.is-open .collapsible-chevron {
+  transform: rotate(180deg);
+}
+
+.collapsible-body {
+  padding: 4px 16px 16px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+
+.collapsible-card:not(.is-open) .collapsible-body {
+  display: none;
+}
+
+/* 4. Pre-made Module Badge inside Choose Your Shop Type Grid */
+.preset-mod-pill {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 3px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+/* 5. Custom Unit Inline Add Row inside Add/Edit Item Modal */
+.unit-select-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.unit-select-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.custom-unit-inline {
+  display: flex;
+  gap: 6px;
+  margin-top: 7px;
+  align-items: center;
+}
+
+.custom-unit-inline input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 11px !important;
+  font-size: 0.9rem !important;
+}
+
+/* 6. Quick Language Toggle inside Guide Modal */
+.guide-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-lang-btn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--md-outline-variant);
+  background: var(--md-surface-low);
+  color: var(--md-on-surface);
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.guide-lang-btn:hover {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: var(--md-primary);
 }
