@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SarthiPOS — Smart Store POS & Inventory</title>
+  <meta name="theme-color" content="#3b5ba9" />
+  <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%233b5ba9'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-family='sans-serif' font-weight='800' font-size='34'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -19,6 +21,15 @@
     <div>
       <strong data-i18n="configWarningTitle">Firebase Setup Pending</strong> —
       <span data-i18n="configWarningBody">Open firebase.js and paste your Firebase project keys.</span>
+    </div>
+  </div>
+
+  <!-- Device Clock Sanity Warning Banner -->
+  <div id="clock-warning" class="config-banner hidden">
+    <span class="material-symbols-rounded">schedule</span>
+    <div>
+      <strong data-i18n="clockWarnTitle">Check Device Date & Time</strong> —
+      <span data-i18n="clockWarnBody">Your device clock looks off. Please verify date/time so bill numbers and daily reports stay accurate.</span>
     </div>
   </div>
 
@@ -149,6 +160,22 @@
       <main class="content-wrap">
         <!-- TAB 1: HOME (DAY/MONTH REPORT + SMART 4 KPIS + LIVE INVENTORY + BILLS LOG) -->
         <section id="view-home" class="view-section pop-in">
+          <!-- Gentle 3-Day CSV Backup Reminder Banner -->
+          <div id="backup-nudge-banner" class="backup-nudge-banner hidden">
+            <div class="backup-nudge-left">
+              <span class="material-symbols-rounded">cloud_download</span>
+              <div>
+                <div style="font-weight:800;font-size:0.9rem;" data-i18n="backupBannerTitle">CSV Backup Reminder</div>
+                <div style="font-size:0.82rem;color:var(--md-on-surface-variant);" data-i18n="backupBannerBody">It has been 3+ days since your last CSV backup. Export a quick copy to stay safe.</div>
+              </div>
+            </div>
+            <div class="backup-nudge-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="nudge-sales-csv-btn" data-i18n="backupSalesQuickBtn">Sales CSV</button>
+              <button type="button" class="btn btn-tonal btn-sm" id="nudge-inv-csv-btn" data-i18n="backupInvQuickBtn">Inventory CSV</button>
+              <button type="button" class="btn btn-outline btn-sm" id="dismiss-backup-nudge-btn" data-i18n="dismissBtn">Later</button>
+            </div>
+          </div>
+
           <div class="section-head">
             <div class="title-with-help">
               <h2 class="section-title" id="home-report-heading" data-i18n="dayReportTitle">Daily Report</h2>
@@ -161,6 +188,13 @@
               </div>
               <input type="date" id="report-date-picker" style="width:auto;" />
               <input type="month" id="report-month-picker" class="hidden" style="width:auto;" />
+              <button type="button" class="btn btn-outline btn-sm" id="refresh-report-btn" title="Refresh">
+                <span class="material-symbols-rounded" style="font-size:18px;">refresh</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="open-khata-btn">
+                <span class="material-symbols-rounded" style="font-size:18px;">menu_book</span>
+                <span data-i18n="khataBtn">Udhaar Khata</span>
+              </button>
               <button type="button" class="btn btn-tonal btn-sm" id="download-daily-report-pdf-btn">
                 <span class="material-symbols-rounded" style="font-size:18px;">picture_as_pdf</span>
                 <span data-i18n="downloadReportPdf">Report PDF</span>
@@ -196,7 +230,8 @@
                 <div class="pay-split-row"><span data-i18n="cash">Cash</span><span id="kpi-pay-cash">₹0</span></div>
                 <div class="pay-split-row"><span data-i18n="upi">UPI</span><span id="kpi-pay-upi">₹0</span></div>
                 <div class="pay-split-row"><span data-i18n="card">Card</span><span id="kpi-pay-card">₹0</span></div>
-                <div class="pay-split-row udhaar-row"><span data-i18n="udhaar">Udhaar</span><span id="kpi-pay-udhaar">₹0</span></div>
+                <div class="pay-split-row udhaar-row udhaar-clickable" id="kpi-udhaar-row-trigger" title="Open Udhaar Khata"><span data-i18n="udhaar">Udhaar</span><span id="kpi-pay-udhaar">₹0</span></div>
+                <div class="pay-split-row hidden" id="kpi-khata-collected-row" style="font-size:0.76rem;color:var(--md-success);"><span data-i18n="khataCollectedToday">Udhaar Collected</span><span id="kpi-khata-collected">₹0</span></div>
               </div>
             </div>
 
@@ -234,8 +269,14 @@
         <!-- TAB 2: POS (FAST BILLING + MISC + EDIT BILL + SMART DISCOUNTS + UDHAAR) -->
         <section id="view-pos" class="view-section hidden pop-in">
           <div id="pos-edit-banner" class="edit-bill-banner hidden">
-            <span id="pos-edit-banner-text">Editing Bill</span>
-            <button type="button" class="btn btn-outline btn-sm" id="cancel-edit-bill-btn" data-i18n="cancelEditBtn">Cancel Edit</button>
+            <div>
+              <div id="pos-edit-banner-text">Editing Bill</div>
+              <div style="font-size:0.76rem;font-weight:600;opacity:0.9;" data-i18n="editLockedHistoricalNote">Original bill prices preserved. Tap Refresh Prices only if you want today's rates.</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-tonal btn-sm" id="refresh-edit-prices-btn" data-i18n="refreshTodayPricesBtn">Refresh to Today's Prices</button>
+              <button type="button" class="btn btn-outline btn-sm" id="cancel-edit-bill-btn" data-i18n="cancelEditBtn">Cancel Edit</button>
+            </div>
           </div>
 
           <div class="pos-layout">
@@ -251,9 +292,15 @@
                 </button>
               </div>
               <div class="search-row">
-                <div class="search-box">
-                  <span class="material-symbols-rounded">search</span>
-                  <input type="text" id="pos-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
+                <div class="search-with-scan">
+                  <div class="search-box">
+                    <span class="material-symbols-rounded">search</span>
+                    <input type="text" id="pos-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
+                  </div>
+                  <button type="button" class="btn btn-tonal btn-sm scan-btn" id="pos-scan-barcode-btn">
+                    <span class="material-symbols-rounded" style="font-size:18px;">barcode_scanner</span>
+                    <span data-i18n="scanBarcodeBtn">Scan</span>
+                  </button>
                 </div>
               </div>
               <div class="chip-strip" id="pos-group-chips"></div>
@@ -430,7 +477,7 @@
                     <div class="form-grid-2">
                       <div class="field">
                         <label for="inv-shop-name" data-i18n="invShopName">Store Name (shown on Home & Invoice)</label>
-                        <input type="text" id="inv-shop-name" />
+                        <input type="text" id="inv-shop-name" required />
                       </div>
                       <div class="field">
                         <label for="inv-tagline" data-i18n="invTagline">Tagline / Subtitle</label>
@@ -488,6 +535,14 @@
                       </div>
                     </div>
                     <div class="field">
+                      <label for="inv-paper-size" data-i18n="paperSizeLabel">Invoice Paper / Print Size</label>
+                      <select id="inv-paper-size">
+                        <option value="a5" data-i18n="paperSizeA5">A5 Standard PDF / Print</option>
+                        <option value="80mm" data-i18n="paperSize80mm">80mm Thermal Roll</option>
+                        <option value="58mm" data-i18n="paperSize58mm">58mm Thermal Roll</option>
+                      </select>
+                    </div>
+                    <div class="field">
                       <label for="inv-footer" data-i18n="invFooter">Footer / Thank You Note</label>
                       <textarea id="inv-footer" rows="2"></textarea>
                     </div>
@@ -514,6 +569,18 @@
                         <span class="material-symbols-rounded">picture_as_pdf</span>
                         <span data-i18n="testPdfBtn">Test Preview PDF</span>
                       </button>
+                    </div>
+
+                    <!-- GST Tax Slabs Teaser (Coming Soon) -->
+                    <div class="gst-teaser-box">
+                      <div class="gst-teaser-head">
+                        <strong style="font-size:0.88rem;display:inline-flex;align-items:center;gap:6px;">
+                          <span class="material-symbols-rounded" style="font-size:18px;color:var(--md-primary);">percent</span>
+                          <span data-i18n="gstTeaserTitle">GST Tax Slabs & CGST / SGST Breakdown</span>
+                        </strong>
+                        <span class="coming-soon-badge" data-i18n="gstTeaserBadge">Coming Soon</span>
+                      </div>
+                      <p style="font-size:0.8rem;color:var(--md-on-surface-variant);line-height:1.42;" data-i18n="gstTeaserDesc">Configure item-wise GST % (0%, 5%, 12%, 18%, 28%), HSN codes, and automatic CGST/SGST tax invoices in an upcoming update.</p>
                     </div>
                   </form>
                 </div>
@@ -775,6 +842,16 @@
           <label for="item-name" data-i18n="itemNameLabel">Item Name</label>
           <input type="text" id="item-name" required />
         </div>
+        <div class="field">
+          <label for="item-sku" data-i18n="skuLabel">Barcode / SKU (optional)</label>
+          <div class="unit-select-row">
+            <input type="text" id="item-sku" maxlength="64" data-i18n-placeholder="skuPlaceholder" placeholder="Scan or type barcode" />
+            <button type="button" class="btn btn-tonal btn-sm scan-btn" id="item-scan-sku-btn">
+              <span class="material-symbols-rounded" style="font-size:17px;">barcode_scanner</span>
+              <span data-i18n="scanBarcodeBtn">Scan</span>
+            </button>
+          </div>
+        </div>
         <div class="form-grid-2">
           <div class="field">
             <label for="item-group" data-i18n="groupLabel">Group</label>
@@ -908,16 +985,25 @@
     </div>
   </div>
 
-  <!-- MODAL: SETTLE UDHAAR BILL -->
+  <!-- MODAL: SETTLE / PARTIAL PAY UDHAAR BILL -->
   <div id="settle-modal" class="modal-backdrop hidden">
-    <div class="modal-card" style="max-width:400px;">
+    <div class="modal-card" style="max-width:420px;">
       <div class="modal-head">
         <h3 class="section-title" data-i18n="settleModalTitle">Settle Udhaar Bill</h3>
         <button type="button" class="icon-btn" id="close-settle-modal"><span class="material-symbols-rounded">close</span></button>
       </div>
-      <p id="settle-bill-info" style="font-weight:800;margin-bottom:8px;"></p>
-      <p style="font-size:0.84rem;color:var(--md-on-surface-variant);margin-bottom:12px;" data-i18n="settleModalSub">Select how the customer paid this pending bill:</p>
+      <p id="settle-bill-info" style="font-weight:800;margin-bottom:4px;"></p>
+      <p id="settle-due-breakdown" style="font-size:0.84rem;font-weight:700;color:var(--md-warn);margin-bottom:12px;"></p>
       <input type="hidden" id="settle-sale-id" />
+      <div class="field">
+        <label for="settle-amount-input" data-i18n="settleAmountLabel">Payment Received Now (₹)</label>
+        <div class="settle-amt-row">
+          <input type="number" id="settle-amount-input" min="0.01" step="0.01" required />
+          <button type="button" class="btn btn-tonal btn-sm" id="settle-full-amt-btn" data-i18n="settleFullBtn">Full Due</button>
+        </div>
+        <div class="field-hint" data-i18n="settlePartialNote">Enter full amount to close Udhaar, or a smaller amount for partial payment.</div>
+      </div>
+      <p style="font-size:0.84rem;color:var(--md-on-surface-variant);margin-bottom:8px;" data-i18n="settleModalSub">Select how the customer paid this pending bill:</p>
       <div class="pay-pills" style="grid-template-columns:repeat(3,1fr);">
         <button type="button" class="pay-pill settle-mode-pill active" data-mode="Cash" data-i18n="cash">Cash</button>
         <button type="button" class="pay-pill settle-mode-pill" data-mode="UPI" data-i18n="upi">UPI</button>
@@ -1058,7 +1144,7 @@
       </div>
       <p id="danger-modal-body" style="font-size:0.9rem;line-height:1.48;margin-bottom:10px;"></p>
       <div id="danger-modal-stats" style="font-size:0.86rem;font-weight:800;color:var(--md-error);margin-bottom:10px;"></div>
-      <label for="danger-confirm-input" style="display:block;font-size:0.84rem;font-weight:700;color:var(--md-on-surface-variant);" data-i18n="typeToConfirmLabel">Type the exact phrase below to confirm:</label>
+      <label for="danger-confirm-input" style="display:block;font-size:0.84rem;font-weight:700;color:var(--md-on-surface-variant);"><span data-i18n="typeToConfirmLabel">Type the exact phrase below to confirm:</span> <span style="opacity:0.8;" data-i18n="typeEnglishHint">(Type in English)</span></label>
       <div class="danger-phrase-box" id="danger-phrase-display">DELETE INVENTORY</div>
       <div class="field">
         <input type="text" id="danger-confirm-input" autocomplete="off" spellcheck="false" />
@@ -1066,6 +1152,39 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-danger" id="danger-execute-btn" disabled data-i18n="confirmDangerBtn">Permanently Delete</button>
         <button type="button" class="btn btn-outline" id="cancel-danger-modal" data-i18n="cancelBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CUSTOMER UDHAAR KHATA (CREDIT LEDGER) -->
+  <div id="khata-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-head">
+        <h3 class="section-title" data-i18n="khataModalTitle">Customer Udhaar Khata</h3>
+        <button type="button" class="icon-btn" id="close-khata-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <div class="khata-summary-bar">
+        <span data-i18n="khataTotalDueLabel">Total Pending Udhaar</span>
+        <span id="khata-total-due" style="font-size:1.15rem;">₹0</span>
+      </div>
+      <div id="khata-list"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: CAMERA BARCODE SCANNER -->
+  <div id="scanner-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-head">
+        <h3 class="section-title" data-i18n="scannerModalTitle">Scan Barcode</h3>
+        <button type="button" class="icon-btn" id="close-scanner-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <div class="scanner-viewport">
+        <video id="scanner-video" playsinline muted autoplay></video>
+        <div class="scanner-reticle"></div>
+      </div>
+      <p style="font-size:0.84rem;color:var(--md-on-surface-variant);text-align:center;" data-i18n="scannerHint">Point camera steadily at the product barcode.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline btn-full" id="cancel-scanner-modal" data-i18n="cancelBtn">Cancel</button>
       </div>
     </div>
   </div>

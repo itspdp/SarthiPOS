@@ -2,7 +2,7 @@ import { t, getLang } from "./i18n.js";
 
 const FONT_STACK = "'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif";
 const DEVA_TEST_RE = /[\u0900-\u097F\uA8E0-\uA8FF]/;
-const DEVA_SPLIT_RE = /([\u0900-\u097F\uA8E0-\uA8FF]+)/g;
+const DEVA_SPLIT_RE = /([\u0900-\u097F\uA8E0-\uA8FF\u200C\u200D]+)/g;
 
 const FONT_URLS = {
   "NotoSans-Regular.ttf":
@@ -17,6 +17,7 @@ const FONT_URLS = {
 
 const fontVfsCache = {};
 const fontFetchPromises = {};
+const registeredPdfFontNames = new Set();
 
 function esc(str) {
   return String(str ?? "")
@@ -49,8 +50,14 @@ async function fetchFontBase64(filename) {
   if (!url) return null;
 
   fontFetchPromises[filename] = (async () => {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
     try {
-      const res = await fetch(url, { mode: "cors", cache: "force-cache" });
+      const res = await fetch(url, {
+        mode: "cors",
+        cache: "force-cache",
+        signal: controller ? controller.signal : undefined
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const buf = await res.arrayBuffer();
       if (!buf || buf.byteLength < 1000) throw new Error("Invalid font payload");
@@ -61,11 +68,23 @@ async function fetchFontBase64(filename) {
       console.warn(`Could not load PDF font ${filename}:`, err?.message || err);
       delete fontFetchPromises[filename];
       return null;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   })();
 
   return fontFetchPromises[filename];
 }
+
+export function prewarmPdfFonts(includeDevanagari = false) {
+  fetchFontBase64("NotoSans-Regular.ttf");
+  fetchFontBase64("NotoSans-Bold.ttf");
+  if (includeDevanagari || getLang() === "hi") {
+    fetchFontBase64("NotoSansDevanagari-Regular.ttf");
+    fetchFontBase64("NotoSansDevanagari-Bold.ttf");
+  }
+}
+
 
 function buildRupeeSvg(color = "#111827") {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 16" width="12" height="16"><path fill="${color}" d="M1.2 1.8h9.6v1.45H7.65c.45.5.78 1.12.92 1.85h2.23v1.4H8.6c-.28 1.98-1.8 3.25-4.3 3.45l4.95 4.75H6.8L1.6 9.6V8.3h1.65c1.85 0 3.05-.65 3.35-1.8H1.2V5.1h5.35c-.35-.95-1.35-1.5-2.9-1.5H1.2V1.8z"/></svg>`;
@@ -193,11 +212,25 @@ function getPdfBlob(docDefinition, fontCtx) {
       const pm = window.pdfMake;
       let pdfDoc;
       if (typeof pm.addVirtualFileSystem === "function" && typeof pm.addFonts === "function") {
-        if (Object.keys(fontCtx.customVfs).length) {
-          pm.addVirtualFileSystem(fontCtx.customVfs);
+        const freshVfs = {};
+        for (const [k, v] of Object.entries(fontCtx.customVfs)) {
+          if (!registeredPdfFontNames.has(`vfs:${k}`)) {
+            freshVfs[k] = v;
+            registeredPdfFontNames.add(`vfs:${k}`);
+          }
         }
-        if (Object.keys(fontCtx.customFonts).length) {
-          pm.addFonts(fontCtx.customFonts);
+        if (Object.keys(freshVfs).length) {
+          pm.addVirtualFileSystem(freshVfs);
+        }
+        const freshFonts = {};
+        for (const [k, v] of Object.entries(fontCtx.customFonts)) {
+          if (!registeredPdfFontNames.has(`font:${k}`)) {
+            freshFonts[k] = v;
+            registeredPdfFontNames.add(`font:${k}`);
+          }
+        }
+        if (Object.keys(freshFonts).length) {
+          pm.addFonts(freshFonts);
         }
         pdfDoc = pm.createPdf(docDefinition);
       } else {
@@ -243,7 +276,8 @@ const DEVA_INITIAL_MAP = {
   "क": "K", "ख": "K", "ग": "G", "घ": "G", "च": "C", "छ": "C", "ज": "J", "झ": "J",
   "ट": "T", "ठ": "T", "ड": "D", "ढ": "D", "त": "T", "थ": "T", "द": "D", "ध": "D", "न": "N",
   "प": "P", "फ": "F", "ब": "B", "भ": "B", "म": "M", "य": "Y", "र": "R", "ल": "L", "व": "V",
-  "श": "S", "ष": "S", "स": "S", "ह": "H", "क्ष": "K", "त्र": "T", "ज्ञ": "G"
+  "श": "S", "ष": "S", "स": "S", "ह": "H", "क्ष": "K", "त्र": "T", "ज्ञ": "G",
+  "ऑ": "O", "ऋ": "R", "क़": "K", "ख़": "K", "ग़": "G", "ज़": "Z", "ड़": "D", "ढ़": "D", "फ़": "F"
 };
 
 function charToInitial(ch) {
@@ -368,6 +402,7 @@ export function getDefaultInvoiceConfig(shopName = "SarthiPOS Store") {
     gstin: "",
     upiId: "",
     invoiceNoMode: "smart",
+    paperSize: "a5",
     prefix: "",
     nextInvoiceNo: 1001,
     discountPresets: [0, 5, 10, 15, 20],
@@ -412,6 +447,15 @@ function resolveSaleMeta(sale, config) {
     !sale.overrideItemDiscounts &&
     (itemDiscountTotal > 0.005 || items.some((it) => num(it.discountAmount) > 0.005));
 
+  const isUdhaar = isUdhaarSale(sale);
+  const partials = Array.isArray(sale.partialPayments) ? sale.partialPayments : [];
+  const partialPaidSum = partials.reduce((acc, p) => acc + num(p.amount), 0);
+  const paidAmount = isUdhaar
+    ? Math.min(netTotal, num(sale.paidAmount ?? partialPaidSum))
+    : netTotal;
+  const dueAmount = isUdhaar ? Math.max(0, Math.round((netTotal - paidAmount) * 100) / 100) : 0;
+  const paperSize = ["58mm", "80mm"].includes(cfg.paperSize) ? cfg.paperSize : "a5";
+
   return {
     cfg,
     tg,
@@ -423,7 +467,11 @@ function resolveSaleMeta(sale, config) {
     netTotal,
     showDiscountUI,
     hasItemDiscounts,
-    isUdhaar: isUdhaarSale(sale)
+    isUdhaar,
+    paidAmount,
+    dueAmount,
+    hasPartialPayments: partials.length > 0 && paidAmount > 0.005,
+    paperSize
   };
 }
 
@@ -442,8 +490,71 @@ export function buildInvoiceHTML(sale, config) {
     netTotal,
     showDiscountUI,
     hasItemDiscounts,
-    isUdhaar
+    isUdhaar,
+    paidAmount,
+    dueAmount,
+    hasPartialPayments,
+    paperSize
   } = resolveSaleMeta(sale, config);
+
+  const isThermal = paperSize === "58mm" || paperSize === "80mm";
+  if (isThermal) {
+    const rollWidth = paperSize === "58mm" ? "58mm" : "80mm";
+    const dateStr = sale.displayTime || sale.date || new Date().toLocaleDateString("en-IN");
+    const thermalItems = items
+      .map((item, idx) => {
+        const mrp = num(item.mrp ?? item.price);
+        const qty = num(item.qty);
+        const lineDisc = !sale.overrideItemDiscounts ? num(item.discountAmount ?? 0) : 0;
+        const lineNet = num(item.lineTotal ?? Math.max(0, mrp * qty - lineDisc));
+        return `
+        <div style="padding:4px 0;border-bottom:1px dotted #9ca3af;">
+          <div style="font-weight:700;">${idx + 1}. ${esc(item.name)}${item.sizeTag ? ` (${esc(item.sizeTag)})` : ""}</div>
+          <div style="display:flex;justify-content:space-between;font-size:10.5px;color:#374151;">
+            <span>${qty} ${esc(item.unit || "pcs")} × ₹${mrp.toFixed(2)}${lineDisc > 0.005 ? ` (-₹${lineDisc.toFixed(2)})` : ""}</span>
+            <strong style="color:#111827;">₹${lineNet.toFixed(2)}</strong>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="invoice-paper thermal-receipt thermal-${paperSize}" style="background:#ffffff;color:#111827;font-family:${FONT_STACK};width:${rollWidth};max-width:100%;margin:0 auto;padding:10px 8px;border:1px dashed #cbd5e1;border-radius:8px;font-size:11px;line-height:1.38;box-sizing:border-box;">
+        <div style="text-align:center;border-bottom:1px dashed #111827;padding-bottom:6px;margin-bottom:6px;">
+          <div style="font-size:14px;font-weight:800;">${esc(cfg.shopName || "SarthiPOS Store")}</div>
+          ${tg.tagline && cfg.tagline ? `<div style="font-size:10px;color:#4b5563;">${esc(cfg.tagline)}</div>` : ""}
+          ${tg.address && cfg.address ? `<div style="font-size:10px;">${esc(cfg.address)}</div>` : ""}
+          ${tg.phone && cfg.phone ? `<div style="font-size:10px;">Ph: ${esc(cfg.phone)}</div>` : ""}
+          ${tg.gstin && cfg.gstin ? `<div style="font-size:10px;">GSTIN: ${esc(cfg.gstin)}</div>` : ""}
+        </div>
+        ${isUdhaar ? `<div style="text-align:center;font-weight:800;border:1px solid #9a3412;color:#9a3412;padding:3px;margin-bottom:6px;font-size:10.5px;">${esc(t("udhaarPendingTag"))}</div>` : ""}
+        <div style="font-size:10.5px;margin-bottom:6px;">
+          <div><strong>${esc(t("invBillNo"))}:</strong> ${esc(sale.invoiceNo || "")}</div>
+          <div><strong>${esc(t("invDate"))}:</strong> ${esc(dateStr)}</div>
+          ${tg.customer && (sale.customerName || sale.customerPhone) ? `<div><strong>${esc(t("invCustomer"))}:</strong> ${esc(sale.customerName || t("walkInCustomer"))}${sale.customerPhone ? ` (${esc(sale.customerPhone)})` : ""}</div>` : ""}
+        </div>
+        <div style="border-top:1px dashed #111827;border-bottom:1px dashed #111827;padding:3px 0;margin-bottom:6px;">
+          ${thermalItems}
+        </div>
+        ${showDiscountUI ? `
+          <div style="display:flex;justify-content:space-between;font-size:10.5px;"><span>${esc(t("invMarkedTotal"))}</span><span>₹${markedSubtotal.toFixed(2)}</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:10.5px;color:#047857;"><span>${esc(t("invYouSaved"))}</span><span>−₹${totalDiscount.toFixed(2)}</span></div>
+        ` : ""}
+        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:800;border-top:1.5px solid #111827;padding-top:5px;margin-top:4px;">
+          <span>${esc(t("invTotalLabel"))}</span>
+          <span>₹${netTotal.toFixed(2)}</span>
+        </div>
+        ${isUdhaar && hasPartialPayments ? `
+          <div style="display:flex;justify-content:space-between;font-size:10.5px;margin-top:3px;"><span>${esc(t("khataPaidSoFar"))}</span><span>₹${paidAmount.toFixed(2)}</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;font-weight:800;color:#9a3412;"><span>${esc(t("khataBalanceDue"))}</span><span>₹${dueAmount.toFixed(2)}</span></div>
+        ` : ""}
+        <div style="margin-top:6px;font-size:10px;color:#374151;">
+          ${tg.payment ? `<div><strong>${esc(t("invPaidVia"))}:</strong> ${esc(isUdhaar ? t("udhaarPendingTag") : (sale.paymentMode || "Cash"))}</div>` : ""}
+          ${tg.upiId && cfg.upiId ? `<div><strong>${esc(t("invPayUpi"))}:</strong> ${esc(cfg.upiId)}</div>` : ""}
+        </div>
+        ${tg.footer && cfg.footerNote ? `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed #9ca3af;text-align:center;font-size:10px;">${esc(cfg.footerNote)}</div>` : ""}
+      </div>`;
+  }
 
   const dateStr = sale.displayTime || sale.date || new Date().toLocaleDateString("en-IN");
   const showPhone = Boolean(tg.phone && cfg.phone);
@@ -519,7 +630,7 @@ export function buildInvoiceHTML(sale, config) {
       ${
         tg.customer && (sale.customerName || sale.customerPhone)
           ? `<div style="font-size:12px;background:#f9fafb;padding:8px 10px;border-radius:8px;margin-bottom:12px;color:#1f2937;">
-              <strong>${esc(t("invCustomer"))}:</strong> ${esc(sale.customerName || "Walk-in")}
+              <strong>${esc(t("invCustomer"))}:</strong> ${esc(sale.customerName || t("walkInCustomer"))}
               ${sale.customerPhone ? ` &nbsp;•&nbsp; ${esc(sale.customerPhone)}` : ""}
             </div>`
           : ""
@@ -571,6 +682,14 @@ export function buildInvoiceHTML(sale, config) {
         <div style="font-size:15px;font-weight:800;">${esc(t("invTotalLabel"))}</div>
         <div style="font-size:18px;font-weight:800;color:#111827;">₹${netTotal.toFixed(2)}</div>
       </div>
+      ${
+        isUdhaar && hasPartialPayments
+          ? `<div style="margin-top:8px;padding:7px 10px;border-radius:8px;background:#fff7ed;border:1px solid #fdba74;font-size:12px;color:#9a3412;">
+              <div style="display:flex;justify-content:space-between;"><span>${esc(t("khataPaidSoFar"))}</span><strong>₹${paidAmount.toFixed(2)}</strong></div>
+              <div style="display:flex;justify-content:space-between;font-weight:800;margin-top:2px;"><span>${esc(t("khataBalanceDue"))}</span><strong>₹${dueAmount.toFixed(2)}</strong></div>
+            </div>`
+          : ""
+      }
 
       ${
         showDiscountUI
@@ -600,7 +719,7 @@ export function buildInvoiceHTML(sale, config) {
 // ONE-TAP WHATSAPP ITEMIZED TEXT BILL
 // =========================================================
 export function buildWhatsAppTextBill(sale, config) {
-  const { cfg, tg, items, markedSubtotal, totalDiscount, netTotal, showDiscountUI, isUdhaar } = resolveSaleMeta(sale, config);
+  const { cfg, tg, items, markedSubtotal, totalDiscount, netTotal, showDiscountUI, isUdhaar, paidAmount, dueAmount, hasPartialPayments } = resolveSaleMeta(sale, config);
   const lang = getLang();
   const inv = sale.invoiceNo || "INV-1001";
   const dateStr = sale.displayTime || sale.date || new Date().toLocaleDateString("en-IN");
@@ -637,6 +756,10 @@ export function buildWhatsAppTextBill(sale, config) {
     lines.push(`${lang === "hi" ? "कुल छूट (बचत)" : "You Saved"}: *-₹${totalDiscount.toFixed(2)}*`);
   }
   lines.push(`*${lang === "hi" ? "कुल देय रकम" : "Total Payable"}: ₹${netTotal.toFixed(2)}*`);
+  if (isUdhaar && hasPartialPayments) {
+    lines.push(`${lang === "hi" ? "जमा हुआ" : "Paid"}: ₹${paidAmount.toFixed(2)}`);
+    lines.push(`*${lang === "hi" ? "बाकी उधार" : "Balance Due"}: ₹${dueAmount.toFixed(2)}*`);
+  }
 
   if (tg.payment) {
     const modeTxt = isUdhaar ? (lang === "hi" ? "उधार (बाकी)" : "Udhaar (Pending)") : (sale.paymentMode || "Cash");
@@ -663,12 +786,18 @@ function isAndroidDevice() {
   return /Android/i.test(navigator.userAgent || "");
 }
 
+function isAndroidWebView() {
+  const ua = navigator.userAgent || "";
+  return /;\s*wv\)/i.test(ua) || /FBAN|FBAV|Instagram|Telegram/i.test(ua);
+}
+
 function openWhatsAppChatUrl(phoneWithCode, textMsg, waPref = "whatsapp") {
   const encoded = encodeURIComponent(textMsg);
   const android = isAndroidDevice();
+  const inWebView = isAndroidWebView();
   const baseQuery = phoneWithCode ? `phone=${phoneWithCode}&text=${encoded}` : `text=${encoded}`;
 
-  if (android && (waPref === "whatsapp" || waPref === "business")) {
+  if (android && !inWebView && (waPref === "whatsapp" || waPref === "business")) {
     const pkg = waPref === "business" ? "com.whatsapp.w4b" : "com.whatsapp";
     const fallbackUrl = phoneWithCode
       ? `https://wa.me/${phoneWithCode}?text=${encoded}`
@@ -747,7 +876,11 @@ export async function generateInvoicePDF(sale, config) {
     netTotal,
     showDiscountUI,
     hasItemDiscounts,
-    isUdhaar
+    isUdhaar,
+    paidAmount,
+    dueAmount,
+    hasPartialPayments,
+    paperSize
   } = resolveSaleMeta(sale, config);
 
   const fontCtx = await preparePdfFontContext(saleHasDevanagari(sale, cfg));
@@ -756,6 +889,118 @@ export async function generateInvoicePDF(sale, config) {
 
   const dateStr = sale.displayTime || sale.date || new Date().toLocaleDateString("en-IN");
   const invNo = sale.invoiceNo || "INV-1001";
+
+  // Thermal Receipt Roll PDF (58mm = 164pt, 80mm = 226pt)
+  if (paperSize === "58mm" || paperSize === "80mm") {
+    const rollW = paperSize === "58mm" ? 164 : 226;
+    const padX = paperSize === "58mm" ? 8 : 10;
+    const lineW = rollW - padX * 2;
+    const fs = paperSize === "58mm" ? 7.2 : 8.2;
+    const tContent = [];
+
+    tContent.push(richText(cfg.shopName || "SarthiPOS Store", { fontSize: fs + 3.2, bold: true, alignment: "center", margin: [0, 0, 0, 2] }, fontCtx));
+    if (tg.tagline && cfg.tagline) tContent.push(richText(cfg.tagline, { fontSize: fs - 0.6, color: "#4b5563", alignment: "center" }, fontCtx));
+    if (tg.address && cfg.address) tContent.push(richText(cfg.address, { fontSize: fs - 0.4, alignment: "center" }, fontCtx));
+    if (tg.phone && cfg.phone) tContent.push(richText(`Ph: ${cfg.phone}`, { fontSize: fs - 0.4, alignment: "center" }, fontCtx));
+    if (tg.gstin && cfg.gstin) tContent.push(richText(`GSTIN: ${cfg.gstin}`, { fontSize: fs - 0.4, alignment: "center" }, fontCtx));
+
+    tContent.push({ canvas: [{ type: "line", x1: 0, y1: 0, x2: lineW, y2: 0, lineWidth: 0.7, dash: { length: 3, space: 2 }, lineColor: "#334155" }], margin: [0, 4, 0, 5] });
+
+    if (isUdhaar) {
+      tContent.push(richText(lbl("UDHAAR • DUE", "udhaarPendingTag"), { fontSize: fs + 0.6, bold: true, color: "#9a3412", alignment: "center", margin: [0, 0, 0, 4] }, fontCtx));
+    }
+
+    tContent.push(richText(`${lbl("Bill No.", "invBillNo")}: ${invNo}`, { fontSize: fs, bold: true }, fontCtx));
+    tContent.push(richText(`${lbl("Date", "invDate")}: ${dateStr}`, { fontSize: fs - 0.3, color: "#374151", margin: [0, 0, 0, 3] }, fontCtx));
+    if (tg.customer && (sale.customerName || sale.customerPhone)) {
+      tContent.push(richText(`${lbl("Customer", "invCustomer")}: ${sale.customerName || lbl("Walk-in", "walkInCustomer")}${sale.customerPhone ? ` (${sale.customerPhone})` : ""}`, { fontSize: fs - 0.2, margin: [0, 0, 0, 4] }, fontCtx));
+    }
+
+    tContent.push({ canvas: [{ type: "line", x1: 0, y1: 0, x2: lineW, y2: 0, lineWidth: 0.7, dash: { length: 3, space: 2 }, lineColor: "#334155" }], margin: [0, 2, 0, 4] });
+
+    items.forEach((item, idx) => {
+      const mrp = num(item.mrp ?? item.price);
+      const qty = num(item.qty);
+      const lineDisc = !sale.overrideItemDiscounts ? num(item.discountAmount ?? 0) : 0;
+      const lineNet = num(item.lineTotal ?? Math.max(0, mrp * qty - lineDisc));
+      tContent.push(richText(`${idx + 1}. ${item.name}${item.sizeTag ? ` (${item.sizeTag})` : ""}`, { fontSize: fs, bold: true }, fontCtx));
+      tContent.push({
+        columns: [
+          richText(`${qty} ${item.unit || "pcs"} × ${mrp.toFixed(2)}${lineDisc > 0.005 ? ` (-${lineDisc.toFixed(2)})` : ""}`, { fontSize: fs - 0.5, color: "#374151", width: "*" }, fontCtx),
+          moneyCell(lineNet, { bold: true, fontSize: fs, alignment: "right", width: "auto" }, fontCtx)
+        ],
+        margin: [0, 0, 0, 4]
+      });
+    });
+
+    tContent.push({ canvas: [{ type: "line", x1: 0, y1: 0, x2: lineW, y2: 0, lineWidth: 0.8, lineColor: "#111827" }], margin: [0, 2, 0, 4] });
+
+    if (showDiscountUI) {
+      tContent.push({
+        columns: [
+          richText(lbl("Marked Total", "invMarkedTotal"), { fontSize: fs - 0.2, width: "*" }, fontCtx),
+          moneyCell(markedSubtotal, { fontSize: fs - 0.2, alignment: "right", width: "auto" }, fontCtx)
+        ]
+      });
+      tContent.push({
+        columns: [
+          richText(lbl("You Saved", "invYouSaved"), { fontSize: fs - 0.2, color: "#047857", width: "*" }, fontCtx),
+          moneyCell(totalDiscount, { prefix: "-", fontSize: fs - 0.2, color: "#047857", alignment: "right", width: "auto" }, fontCtx)
+        ],
+        margin: [0, 0, 0, 3]
+      });
+    }
+
+    tContent.push({
+      columns: [
+        richText(lbl("Total Payable", "invTotalLabel"), { fontSize: fs + 1.8, bold: true, width: "*" }, fontCtx),
+        moneyCell(netTotal, { bold: true, fontSize: fs + 2, alignment: "right", width: "auto" }, fontCtx)
+      ],
+      margin: [0, 2, 0, 4]
+    });
+
+    if (isUdhaar && hasPartialPayments) {
+      tContent.push({
+        columns: [
+          richText(lbl("Paid", "khataPaidSoFar"), { fontSize: fs - 0.2, width: "*" }, fontCtx),
+          moneyCell(paidAmount, { fontSize: fs - 0.2, alignment: "right", width: "auto" }, fontCtx)
+        ]
+      });
+      tContent.push({
+        columns: [
+          richText(lbl("Balance Due", "khataBalanceDue"), { fontSize: fs + 0.4, bold: true, color: "#9a3412", width: "*" }, fontCtx),
+          moneyCell(dueAmount, { bold: true, fontSize: fs + 0.4, color: "#9a3412", alignment: "right", width: "auto" }, fontCtx)
+        ],
+        margin: [0, 0, 0, 4]
+      });
+    }
+
+    if (tg.payment) {
+      const payDisplay = isUdhaar ? lbl("UDHAAR (Pending)", "udhaarPendingTag") : (sale.paymentMode || "Cash");
+      tContent.push(richText(`${lbl("Paid via", "invPaidVia")}: ${payDisplay}`, { fontSize: fs - 0.3, color: isUdhaar ? "#9a3412" : "#374151" }, fontCtx));
+    }
+    if (tg.upiId && cfg.upiId) {
+      tContent.push(richText(`${lbl("UPI ID", "invPayUpi")}: ${cfg.upiId}`, { fontSize: fs - 0.3, color: "#374151" }, fontCtx));
+    }
+    if (tg.footer && cfg.footerNote) {
+      tContent.push({ canvas: [{ type: "line", x1: 0, y1: 0, x2: lineW, y2: 0, lineWidth: 0.6, dash: { length: 2, space: 2 }, lineColor: "#94a3b8" }], margin: [0, 5, 0, 4] });
+      tContent.push(richText(cfg.footerNote, { fontSize: fs - 0.4, color: "#4b5563", alignment: "center" }, fontCtx));
+    }
+
+    const thermalDoc = {
+      pageSize: { width: rollW, height: "auto" },
+      pageMargins: [padX, 10, padX, 12],
+      info: { title: `${cfg.shopName || "SarthiPOS"} - ${isUdhaar ? "UDHAAR " : ""}${invNo}`, author: "SarthiPOS" },
+      defaultStyle: { font: fontCtx.latinFont, fontSize: fs, color: "#111827" },
+      content: tContent
+    };
+    const blob = await getPdfBlob(thermalDoc, fontCtx);
+    const stampDate = sale.createdAtMs ? new Date(sale.createdAtMs) : new Date();
+    const fileTag = isUdhaar ? `UDHAAR_${invNo}_${paperSize}` : `${invNo}_${paperSize}`;
+    const filename = buildStampedFilename(cfg.shopName || "SarthiPOS", fileTag, "pdf", stampDate);
+    const file = new File([blob], filename, { type: "application/pdf" });
+    return { blob, file, filename };
+  }
 
   const content = [];
 
@@ -810,7 +1055,7 @@ export async function generateInvoicePDF(sale, config) {
   });
 
   if (tg.customer && (sale.customerName || sale.customerPhone)) {
-    const custText = `${lbl("Customer", "invCustomer")}: ${sale.customerName || "Walk-in"}${
+    const custText = `${lbl("Customer", "invCustomer")}: ${sale.customerName || lbl("Walk-in", "walkInCustomer")}${
       sale.customerPhone ? `  •  ${sale.customerPhone}` : ""
     }`;
     content.push({
@@ -951,6 +1196,36 @@ export async function generateInvoicePDF(sale, config) {
     margin: [0, 2, 0, 6]
   });
 
+  if (isUdhaar && hasPartialPayments) {
+    content.push({
+      table: {
+        widths: ["*", "auto"],
+        body: [
+          [
+            richText(lbl("Paid", "khataPaidSoFar"), { fontSize: 8.4, color: "#9a3412" }, fontCtx),
+            moneyCell(paidAmount, { bold: true, fontSize: 8.4, color: "#9a3412", alignment: "right" }, fontCtx)
+          ],
+          [
+            richText(lbl("Balance Due", "khataBalanceDue"), { fontSize: 9, bold: true, color: "#9a3412" }, fontCtx),
+            moneyCell(dueAmount, { bold: true, fontSize: 9.2, color: "#9a3412", alignment: "right" }, fontCtx)
+          ]
+        ]
+      },
+      layout: {
+        fillColor: () => "#fff7ed",
+        hLineWidth: () => 0.6,
+        vLineWidth: () => 0.6,
+        hLineColor: () => "#fdba74",
+        vLineColor: () => "#fdba74",
+        paddingLeft: () => 7,
+        paddingRight: () => 7,
+        paddingTop: () => 4,
+        paddingBottom: () => 4
+      },
+      margin: [0, 0, 0, 6]
+    });
+  }
+
   if (showDiscountUI) {
     const savedNode = fontCtx.hasNativeRupee
       ? richText(`${lbl("You Saved", "invYouSaved")}: ₹${totalDiscount.toFixed(2)}`, { fontSize: 9.2, bold: true, color: "#065f46", alignment: "center" }, fontCtx)
@@ -1018,7 +1293,7 @@ export async function generateInvoicePDF(sale, config) {
     defaultStyle: { font: fontCtx.latinFont, fontSize: 8.5, color: "#111827" },
     footer: (currentPage, pageCount) => ({
       columns: [
-        { text: "Generated by SarthiPOS", font: fontCtx.latinFont, fontSize: 7.2, color: "#94a3b8" },
+        richText(lbl("Generated by SarthiPOS", "pdfFooterBrand"), { fontSize: 7.2, color: "#94a3b8" }, fontCtx),
         pageCount > 1
           ? { text: `Page ${currentPage} / ${pageCount}`, font: fontCtx.latinFont, fontSize: 7.2, color: "#94a3b8", alignment: "right" }
           : { text: "" }
@@ -1058,10 +1333,19 @@ export async function downloadInvoicePDF(sale, config, showToast, triggerBtn = n
   }
 }
 
+let cachedSharePdf = { key: "", blob: null, file: null, filename: "" };
+
 export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn = null, phoneOverride = "", waPref = "ask") {
   if (triggerBtn) triggerBtn.disabled = true;
   try {
-    const { blob, file, filename } = await generateInvoicePDF(sale, config);
+    const cacheKey = `${sale.id || sale.invoiceNo}|${sale.total}|${sale.paymentMode}|${sale.paidAmount || 0}|${config?.paperSize || "a5"}|${getLang()}`;
+    let blob, file, filename;
+    if (cachedSharePdf.key === cacheKey && cachedSharePdf.file) {
+      ({ blob, file, filename } = cachedSharePdf);
+    } else {
+      ({ blob, file, filename } = await generateInvoicePDF(sale, config));
+      cachedSharePdf = { key: cacheKey, blob, file, filename };
+    }
     const shop = config?.shopName || "SarthiPOS Store";
     const total = num(sale.total).toFixed(2);
     const saved = num(sale.totalDiscount);
@@ -1080,12 +1364,21 @@ export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn =
         : `Hello! Thank you for shopping at *${shop}*.\nBill No: ${inv}\nTotal: ₹${total}${savedLineEn}${udhaarLineEn}\nPlease find your PDF invoice attached.`;
 
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({
-        title: `${shop} - ${inv}`,
-        text: textMsg,
-        files: [file]
-      });
-      return;
+      try {
+        await navigator.share({
+          title: `${shop} - ${inv}`,
+          text: textMsg,
+          files: [file]
+        });
+        return;
+      } catch (shareErr) {
+        if (shareErr?.name === "AbortError") return;
+        if (shareErr?.name === "NotAllowedError") {
+          showToast(t("toastShareGestureRetry"));
+          return;
+        }
+        throw shareErr;
+      }
     }
 
     const url = URL.createObjectURL(blob);
@@ -1223,9 +1516,22 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
               stack: [
                 richText(lbl("Total Sales", "totalSales"), { fontSize: 7.6, bold: true, color: "#475569" }, fontCtx),
                 moneyCell(rev, { bold: true, fontSize: 11.2, color: "#1e3a8a", alignment: "left", margin: [0, 3, 0, 2] }, fontCtx),
-                richText(`${lbl("Disc", "reportColDisc")}: ₹${totalDisc.toFixed(2)}`, { fontSize: 7.3, color: "#475569" }, fontCtx),
+                {
+                  columns: [
+                    richText(`${lbl("Disc", "reportColDisc")}:`, { fontSize: 7.3, color: "#475569", width: "auto" }, fontCtx),
+                    moneyCell(totalDisc, { fontSize: 7.3, color: "#475569", alignment: "left", width: "auto", margin: [2, 0, 0, 0] }, fontCtx)
+                  ],
+                  columnGap: 0
+                },
                 hasProfitData
-                  ? richText(`${lbl("Est. Profit", "estProfitLabel")}: ${profit < 0 ? "-" : ""}₹${Math.abs(profit).toFixed(2)}`, { fontSize: 7.4, bold: true, color: profit < 0 ? "#b91c1c" : "#047857", margin: [0, 1, 0, 0] }, fontCtx)
+                  ? {
+                      columns: [
+                        richText(`${lbl("Est. Profit", "estProfitLabel")}:`, { fontSize: 7.4, bold: true, color: profit < 0 ? "#b91c1c" : "#047857", width: "auto" }, fontCtx),
+                        moneyCell(profit, { bold: true, fontSize: 7.4, color: profit < 0 ? "#b91c1c" : "#047857", alignment: "left", width: "auto", margin: [2, 0, 0, 0] }, fontCtx)
+                      ],
+                      columnGap: 0,
+                      margin: [0, 1, 0, 0]
+                    }
                   : { text: "" }
               ]
             },
@@ -1307,7 +1613,7 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
           { text: String(idx + 1), font: fontCtx.latinFont, fontSize: 8, color: "#475569" },
           richText(s.invoiceNo || "-", { fontSize: 8, bold: true, color: "#111827" }, fontCtx),
           richText(s.displayTime || s.date || "", { fontSize: 7.6, color: "#475569" }, fontCtx),
-          richText(s.customerName || "Walk-in", { fontSize: 8, color: "#1f2937" }, fontCtx),
+          richText(s.customerName || lbl("Walk-in", "walkInCustomer"), { fontSize: 8, color: "#1f2937" }, fontCtx),
           richText(isUd ? lbl("Udhaar", "udhaar") : (s.paymentMode || "Cash"), { fontSize: 8, bold: isUd, color: isUd ? "#9a3412" : "#1f2937" }, fontCtx),
           moneyCell(sMrp, { fontSize: 8, color: "#374151", alignment: "right" }, fontCtx),
           sDisc > 0.005
@@ -1390,7 +1696,7 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
       defaultStyle: { font: fontCtx.latinFont, fontSize: 8.5, color: "#111827" },
       footer: (currentPage, pageCount) => ({
         columns: [
-          { text: "SarthiPOS Report", font: fontCtx.latinFont, fontSize: 7.5, color: "#94a3b8" },
+          richText(lbl("SarthiPOS Report", "pdfReportFooter"), { fontSize: 7.5, color: "#94a3b8" }, fontCtx),
           { text: `Page ${currentPage} / ${pageCount}`, font: fontCtx.latinFont, fontSize: 7.5, color: "#94a3b8", alignment: "right" }
         ],
         margin: [32, 8, 32, 0]

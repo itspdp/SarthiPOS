@@ -27,6 +27,7 @@ import {
   signInWithRedirect,
   getRedirectResult
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
+import { runTransaction } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 import { SHOP_PRESETS, getPreset } from "./presets.js";
 import { getLang, setLang, t } from "./i18n.js";
 import {
@@ -35,6 +36,7 @@ import {
   getShopInitials,
   generateSmartInvoiceNo,
   getDefaultInvoiceConfig,
+  prewarmPdfFonts,
   buildInvoiceHTML,
   downloadInvoicePDF,
   shareInvoiceWhatsApp,
@@ -155,6 +157,20 @@ function normalizePayMode(mode) {
   return allowed.includes(mode) ? mode : "Cash";
 }
 
+function getSaleDueAmount(s) {
+  const tot = safeMoney(s?.total);
+  if (normalizePayMode(s?.paymentMode) !== "Udhaar") return 0;
+  const partials = Array.isArray(s?.partialPayments) ? s.partialPayments : [];
+  const paidFromPartials = partials.reduce((acc, p) => acc + safeMoney(p.amount), 0);
+  const paid = Math.min(tot, safeMoney(s?.paidAmount ?? paidFromPartials));
+  return round2(Math.max(0, tot - paid));
+}
+
+function getSalePaidAmount(s) {
+  const tot = safeMoney(s?.total);
+  return round2(Math.max(0, tot - getSaleDueAmount(s)));
+}
+
 function aggregateSalesSummary(salesArr) {
   const out = {
     revenue: 0,
@@ -163,6 +179,7 @@ function aggregateSalesSummary(salesArr) {
     upi: 0,
     card: 0,
     udhaar: 0,
+    udhaarCollected: 0,
     unitsSold: 0,
     totalDiscount: 0,
     profit: 0,
@@ -171,8 +188,33 @@ function aggregateSalesSummary(salesArr) {
   for (const s of salesArr) {
     const tot = safeMoney(s.total);
     out.revenue = round2(out.revenue + tot);
-    const mk = normalizePayMode(s.paymentMode).toLowerCase();
-    out[mk] = round2((out[mk] || 0) + tot);
+
+    const partials = Array.isArray(s.partialPayments) ? s.partialPayments : [];
+    if (partials.length > 0) {
+      let paidSum = 0;
+      for (const pp of partials) {
+        const amt = safeMoney(pp.amount);
+        const pMode = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase())
+          ? String(pp.mode).toLowerCase()
+          : "cash";
+        out[pMode] = round2((out[pMode] || 0) + amt);
+        paidSum = round2(paidSum + amt);
+      }
+      const remDue = round2(Math.max(0, tot - paidSum));
+      if (remDue > 0.005) {
+        out.udhaar = round2(out.udhaar + remDue);
+      }
+      if (paidSum > 0.005) {
+        out.udhaarCollected = round2(out.udhaarCollected + paidSum);
+      }
+    } else {
+      const mk = normalizePayMode(s.paymentMode).toLowerCase();
+      out[mk] = round2((out[mk] || 0) + tot);
+      if (s.udhaarSettled) {
+        out.udhaarCollected = round2(out.udhaarCollected + tot);
+      }
+    }
+
     out.totalDiscount = round2(out.totalDiscount + safeMoney(s.totalDiscount));
     const units = (s.items || []).reduce((acc, x) => acc + round2(x.qty), 0);
     out.unitsSold = round2(out.unitsSold + units);
@@ -217,7 +259,16 @@ const state = {
   billDiscount: { type: "percent", val: 0, overrideItemDiscounts: true },
   paymentMode: "Cash",
   editingSale: null, // Holds full original sale when editing a previous bill
+  editingRefreshedPrices: false,
   settleMode: "Cash",
+  settleTargetSale: null,
+  manualDatePicked: false,
+  lastActiveDateISO: getLocalDateISO(),
+  periodSalesCache: {},
+  khataSales: [],
+  isImportingModule: false,
+  loadedNextInvoiceNo: 1001,
+  scanner: { stream: null, rafId: null, targetMode: "pos", active: false },
   currentView: "home",
   navHistory: [],
   backExitArmedUntil: 0,
@@ -309,10 +360,19 @@ function computeCartBreakdown() {
         isMisc: true
       };
     } else {
-      item = state.items.find((x) => x.id === cartKey);
-      // Fallback for deleted legacy item when editing an old bill
-      if (!item && entry.snapshotItem) {
-        item = entry.snapshotItem;
+      const liveItem = state.items.find((x) => x.id === cartKey);
+      if (state.editingSale && entry.historicalItem && !state.editingRefreshedPrices) {
+        // Preserve original historical MRP/cost/minPrice when editing past bills
+        item = liveItem
+          ? {
+              ...liveItem,
+              price: entry.historicalItem.price,
+              costPrice: entry.historicalItem.costPrice,
+              minPrice: entry.historicalItem.minPrice
+            }
+          : entry.historicalItem;
+      } else {
+        item = liveItem || entry.historicalItem || entry.snapshotItem || null;
       }
     }
     if (!item) continue;
@@ -554,6 +614,80 @@ function openHelpModal(tabKey = "home") {
   document.getElementById("help-modal").classList.remove("hidden");
 }
 
+
+// ---------- v11: DYNAMIC HEADER HEIGHT, CLOCK SANITY & 3-DAY BACKUP BANNER ----------
+function initHeaderHeightObserver() {
+  const sync = () => {
+    const bar = document.querySelector(".top-bar");
+    if (bar && bar.offsetHeight > 0) {
+      document.documentElement.style.setProperty("--header-h", `${bar.offsetHeight}px`);
+    }
+  };
+  sync();
+  window.addEventListener("resize", sync);
+  const bar = document.querySelector(".top-bar");
+  if (bar && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(sync).observe(bar);
+  }
+}
+
+function checkDeviceClockSanity() {
+  const now = new Date();
+  const yr = now.getFullYear();
+  const latestSaleMs = state.sales.reduce((mx, s) => Math.max(mx, Number(s.createdAtMs || 0)), 0);
+  // Warn if year looks wildly wrong OR device clock is > 24 hours behind the latest saved bill
+  const looksWrong = yr < 2025 || yr > 2035 || (latestSaleMs > 0 && now.getTime() + 86400000 < latestSaleMs);
+  document.getElementById("clock-warning")?.classList.toggle("hidden", !looksWrong);
+}
+
+const BACKUP_NUDGE_MS = 3 * 24 * 60 * 60 * 1000; // 3 Days
+const BACKUP_SNOOZE_MS = 24 * 60 * 60 * 1000;   // 24h gentle snooze
+
+function recordCsvBackupTimestamp() {
+  safeSetStorage("sarthipos_last_csv_backup_ms", String(Date.now()));
+  document.getElementById("backup-nudge-banner")?.classList.add("hidden");
+}
+
+function checkCsvBackupNudge() {
+  const banner = document.getElementById("backup-nudge-banner");
+  if (!banner || !state.user) return;
+  const hasData = state.items.length > 0 || state.sales.length > 0;
+  if (!hasData) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  const now = Date.now();
+  let lastBackup = Number(safeGetStorage("sarthipos_last_csv_backup_ms", "0"));
+  if (!Number.isFinite(lastBackup) || lastBackup <= 0) {
+    // Initialize baseline on first active day so brand-new stores aren't nagged on Day 0
+    safeSetStorage("sarthipos_last_csv_backup_ms", String(now));
+    banner.classList.add("hidden");
+    return;
+  }
+
+  const snoozedUntil = Number(safeGetStorage("sarthipos_backup_snooze_until", "0"));
+  const overdue = now - lastBackup >= BACKUP_NUDGE_MS;
+  const snoozed = Number.isFinite(snoozedUntil) && now < snoozedUntil;
+  banner.classList.toggle("hidden", !overdue || snoozed);
+}
+
+function checkMidnightRollover() {
+  const today = getLocalDateISO();
+  if (today !== state.lastActiveDateISO) {
+    state.lastActiveDateISO = today;
+    if (!state.manualDatePicked) {
+      state.reportDate = today;
+      state.reportMonth = getLocalMonthISO();
+      const dp = document.getElementById("report-date-picker");
+      const mp = document.getElementById("report-month-picker");
+      if (dp) dp.value = state.reportDate;
+      if (mp) mp.value = state.reportMonth;
+      if (state.user) loadReportData(true);
+    }
+  }
+}
+
 // ---------- PRESET + PRE-MADE MODULE PICKERS ----------
 function getAllSelectableShopTypes() {
   const builtIns = Object.values(SHOP_PRESETS).map((p) => ({
@@ -783,7 +917,7 @@ function reconcileCartWithStock() {
     if (entry.isMisc) continue;
     const it = state.items.find((x) => x.id === id);
     if (!it) {
-      if (!entry.snapshotItem) delete state.cart[id];
+      if (!entry.historicalItem && !entry.snapshotItem) delete state.cart[id];
       continue;
     }
     const avail = getEffectiveAvailableStock(it);
@@ -847,10 +981,12 @@ async function attachStoreListenersAndEnter(user) {
       const defaults = getDefaultInvoiceConfig(state.profile?.shopName || "");
       if (snap.exists()) {
         const d = snap.data();
+        state.loadedNextInvoiceNo = Math.max(1, Math.floor(Number(d.nextInvoiceNo || 1001)));
         state.invoiceConfig = {
           ...defaults,
           ...d,
           invoiceNoMode: d.invoiceNoMode || "smart",
+          paperSize: ["58mm", "80mm"].includes(d.paperSize) ? d.paperSize : "a5",
           discountPresets: parseDiscountPresets(d.discountPresets),
           toggles: { ...defaults.toggles, ...(d.toggles || {}) }
         };
@@ -889,8 +1025,11 @@ async function attachStoreListenersAndEnter(user) {
 
   document.getElementById("report-date-picker").value = state.reportDate;
   document.getElementById("report-month-picker").value = state.reportMonth;
-  await loadReportData();
+  await loadReportData(true);
   loadOnlineModulesCatalog();
+  checkDeviceClockSanity();
+  checkCsvBackupNudge();
+  setTimeout(() => prewarmPdfFonts(getLang() === "hi"), 1200);
 
   document.getElementById("google-setup-modal").classList.add("hidden");
   document.getElementById("auth-screen").classList.add("hidden");
@@ -963,8 +1102,63 @@ async function fetchSalesForPeriod(uid, periodMode, dateStr, monthStr) {
     .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 }
 
-async function loadReportData() {
+function getCurrentPeriodCacheKey() {
+  return `${state.reportMode}:${state.reportMode === "month" ? state.reportMonth : state.reportDate}`;
+}
+
+function saleBelongsToCurrentPeriod(saleDate) {
+  if (!saleDate) return false;
+  if (state.reportMode === "month") return String(saleDate).startsWith(`${state.reportMonth}-`);
+  return saleDate === state.reportDate;
+}
+
+function applySaleUpsertInMemory(saleObj) {
+  if (!saleObj?.id) return;
+  // Update cached periods that match this sale's date
+  for (const [k, list] of Object.entries(state.periodSalesCache)) {
+    const [mode, val] = k.split(":");
+    const belongs = mode === "month" ? String(saleObj.date || "").startsWith(`${val}-`) : saleObj.date === val;
+    if (!belongs) continue;
+    const idx = list.findIndex((x) => x.id === saleObj.id);
+    if (idx >= 0) list[idx] = saleObj;
+    else list.unshift(saleObj);
+    list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  }
+  if (saleBelongsToCurrentPeriod(saleObj.date)) {
+    const idx = state.sales.findIndex((x) => x.id === saleObj.id);
+    if (idx >= 0) state.sales[idx] = saleObj;
+    else state.sales.unshift(saleObj);
+    state.sales.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    state.periodSummary = aggregateSalesSummary(state.sales);
+    renderKPIs();
+    renderSalesLog();
+  }
+}
+
+function applySaleRemoveInMemory(saleId) {
+  for (const list of Object.values(state.periodSalesCache)) {
+    const idx = list.findIndex((x) => x.id === saleId);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  const idx = state.sales.findIndex((x) => x.id === saleId);
+  if (idx >= 0) {
+    state.sales.splice(idx, 1);
+    state.periodSummary = aggregateSalesSummary(state.sales);
+    renderKPIs();
+    renderSalesLog();
+  }
+}
+
+async function loadReportData(forceNetwork = false) {
   if (!state.user) return;
+  const cacheKey = getCurrentPeriodCacheKey();
+  if (!forceNetwork && Array.isArray(state.periodSalesCache[cacheKey])) {
+    state.sales = [...state.periodSalesCache[cacheKey]];
+    state.periodSummary = aggregateSalesSummary(state.sales);
+    renderKPIs();
+    renderSalesLog();
+    return;
+  }
   try {
     const sales = await fetchSalesForPeriod(
       state.user.uid,
@@ -972,10 +1166,13 @@ async function loadReportData() {
       state.reportDate,
       state.reportMonth
     );
+    state.periodSalesCache[cacheKey] = [...sales];
     state.sales = sales;
     state.periodSummary = aggregateSalesSummary(sales);
     renderKPIs();
     renderSalesLog();
+    checkDeviceClockSanity();
+    checkCsvBackupNudge();
   } catch (err) {
     console.error("Report load error:", err);
     showToast(t("toastActionError"), true);
@@ -1026,6 +1223,12 @@ function renderKPIs() {
   document.getElementById("kpi-pay-upi").textContent = fmtInr(s.upi);
   document.getElementById("kpi-pay-card").textContent = fmtInr(s.card);
   document.getElementById("kpi-pay-udhaar").textContent = fmtInr(s.udhaar);
+  const colRow = document.getElementById("kpi-khata-collected-row");
+  if (colRow) {
+    const colAmt = safeMoney(s.udhaarCollected);
+    colRow.classList.toggle("hidden", colAmt <= 0.005);
+    document.getElementById("kpi-khata-collected").textContent = fmtInr(colAmt);
+  }
 
   const outCount = state.items.filter((it) => round2(it.stock) <= 0).length;
   const lowOnlyCount = state.items.filter((it) => {
@@ -1111,7 +1314,7 @@ function filterItems(filterObj) {
     if (filterObj.subgroup && it.subgroup !== filterObj.subgroup) return false;
     if (filterObj.lowOnly && Number(it.stock) > Number(it.minStock ?? 5)) return false;
     if (q) {
-      const hay = `${it.name} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase();
+      const hay = `${it.name} ${it.sku || ""} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1153,10 +1356,10 @@ function renderHomeInventory() {
           </div>
         </div>
         <div class="item-foot">
-          <div class="item-price">₹${Number(it.price).toFixed(2)}<span style="font-size:0.75rem;font-weight:600;color:var(--md-on-surface-variant);">/${esc(it.unit || "pcs")}</span></div>
+          <div class="item-price">₹${safeMoney(it.price).toFixed(2)}<span style="font-size:0.75rem;font-weight:600;color:var(--md-on-surface-variant);">/${esc(it.unit || "pcs")}</span></div>
           <div style="display:flex;align-items:center;gap:6px;">
             ${stockBadgeHTML(it)}
-            <button type="button" class="btn btn-tonal btn-sm restock-trigger" data-id="${it.id}">${esc(t("restockBtn"))}</button>
+            <button type="button" class="btn btn-tonal btn-sm restock-trigger" data-id="${esc(it.id)}">${esc(t("restockBtn"))}</button>
           </div>
         </div>
       </div>`;
@@ -1183,8 +1386,8 @@ function renderSalesLog() {
       <div class="sale-row">
         <div>
           <div style="font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}</span>
-            ${isUdhaar ? `<span class="mini-tag udhaar-tag">${esc(t("udhaarPendingTag"))}</span>` : ""}
+            <span>${esc(s.invoiceNo)} • ₹${safeMoney(s.total).toFixed(2)}</span>
+            ${isUdhaar ? `<span class="mini-tag udhaar-tag">${esc(t("udhaarPendingTag"))}${getSalePaidAmount(s) > 0.005 ? ` (${esc(t("khataBalanceDue"))}: ₹${getSaleDueAmount(s).toFixed(2)})` : ""}</span>` : ""}
             ${saved > 0 ? `<span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""}
             ${s.isEdited ? `<span class="mini-tag edited-tag">${esc(t("editedTag"))}</span>` : ""}
           </div>
@@ -1194,10 +1397,10 @@ function renderSalesLog() {
           </div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${isUdhaar ? `<button type="button" class="btn btn-primary btn-sm settle-udhaar-btn" data-id="${s.id}">${esc(t("markPaidBtn"))}</button>` : ""}
-          <button type="button" class="btn btn-tonal btn-sm open-sale-inv" data-id="${s.id}">${esc(t("viewBill"))}</button>
-          <button type="button" class="btn btn-outline btn-sm edit-sale-btn" data-id="${s.id}">${esc(t("editBillBtn"))}</button>
-          <button type="button" class="btn btn-danger btn-sm void-sale-btn" data-id="${s.id}">${esc(t("voidSale"))}</button>
+          ${isUdhaar ? `<button type="button" class="btn btn-primary btn-sm settle-udhaar-btn" data-id="${esc(s.id)}">${esc(t("markPaidBtn"))}</button>` : ""}
+          <button type="button" class="btn btn-tonal btn-sm open-sale-inv" data-id="${esc(s.id)}">${esc(t("viewBill"))}</button>
+          <button type="button" class="btn btn-outline btn-sm edit-sale-btn" data-id="${esc(s.id)}">${esc(t("editBillBtn"))}</button>
+          <button type="button" class="btn btn-danger btn-sm void-sale-btn" data-id="${esc(s.id)}">${esc(t("voidSale"))}</button>
         </div>
       </div>`;
     })
@@ -1223,13 +1426,38 @@ function renderSalesLog() {
   });
 }
 
-// ---------- UDHAAR SETTLEMENT ----------
+// ---------- UDHAAR KHATA (CUSTOMER LEDGER) & ATOMIC PARTIAL/FULL SETTLEMENT ----------
+function findSaleByIdAnywhere(saleId) {
+  return (
+    state.sales.find((x) => x.id === saleId) ||
+    state.khataSales.find((x) => x.id === saleId) ||
+    null
+  );
+}
+
 function openSettleModal(saleId) {
-  const sale = state.sales.find((x) => x.id === saleId);
+  const sale = findSaleByIdAnywhere(saleId);
   if (!sale) return;
+  const due = getSaleDueAmount(sale);
+  const paid = getSalePaidAmount(sale);
+  if (due <= 0.005) {
+    showToast(t("toastAlreadySettled"));
+    return;
+  }
+
+  state.settleTargetSale = sale;
   state.settleMode = "Cash";
   document.getElementById("settle-sale-id").value = sale.id;
-  document.getElementById("settle-bill-info").textContent = `${sale.invoiceNo} • ₹${Number(sale.total).toFixed(2)}${sale.customerName ? ` (${sale.customerName})` : ""}`;
+  document.getElementById("settle-bill-info").textContent = `${sale.invoiceNo} • ₹${safeMoney(sale.total).toFixed(2)}${sale.customerName ? ` (${sale.customerName})` : ""}`;
+  document.getElementById("settle-due-breakdown").textContent =
+    paid > 0.005
+      ? `${t("khataPaidSoFar")}: ₹${paid.toFixed(2)}  •  ${t("khataBalanceDue")}: ₹${due.toFixed(2)}`
+      : `${t("khataBalanceDue")}: ₹${due.toFixed(2)}`;
+
+  const amtInp = document.getElementById("settle-amount-input");
+  amtInp.max = due;
+  amtInp.value = due.toFixed(2);
+
   document.querySelectorAll(".settle-mode-pill").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === "Cash");
   });
@@ -1238,51 +1466,257 @@ function openSettleModal(saleId) {
 
 async function confirmSettleUdhaar() {
   const saleId = document.getElementById("settle-sale-id").value;
-  const sale = state.sales.find((x) => x.id === saleId);
-  if (!sale || !state.user) return;
+  const localSale = findSaleByIdAnywhere(saleId);
+  if (!localSale || !state.user) return;
+
+  const payAmt = round2(document.getElementById("settle-amount-input").value);
+  const maxDue = getSaleDueAmount(localSale);
+  if (payAmt <= 0 || payAmt > round2(maxDue + 0.01)) {
+    showToast(t("toastInvalidPayAmount"), true);
+    return;
+  }
+
   const btn = document.getElementById("confirm-settle-btn");
   btn.disabled = true;
 
   try {
     const uid = state.user.uid;
     const newMode = ["Cash", "UPI", "Card"].includes(state.settleMode) ? state.settleMode : "Cash";
-    const totalVal = safeMoney(sale.total);
-    const batch = writeBatch(db);
+    const todayISO = getLocalDateISO();
+    const saleRef = doc(db, `stores/${uid}/sales/${saleId}`);
 
-    batch.update(doc(db, `stores/${uid}/sales/${saleId}`), {
-      paymentMode: newMode,
-      udhaarSettled: true,
-      settledVia: newMode,
-      settledAt: serverTimestamp()
+    let updatedSaleObj = null;
+    let isFullClose = false;
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(saleRef);
+      if (!snap.exists()) throw new Error("ALREADY_VOIDED");
+      const fresh = snap.data();
+      if (normalizePayMode(fresh.paymentMode) !== "Udhaar") {
+        throw new Error("ALREADY_SETTLED");
+      }
+
+      const tot = safeMoney(fresh.total);
+      const prevPartials = Array.isArray(fresh.partialPayments) ? [...fresh.partialPayments] : [];
+      const prevPaid = Math.min(tot, safeMoney(fresh.paidAmount ?? prevPartials.reduce((a, p) => a + safeMoney(p.amount), 0)));
+      const currentDue = round2(Math.max(0, tot - prevPaid));
+      if (currentDue <= 0.005) throw new Error("ALREADY_SETTLED");
+
+      const appliedAmt = round2(Math.min(currentDue, payAmt));
+      const newPaid = round2(prevPaid + appliedAmt);
+      const newDue = round2(Math.max(0, tot - newPaid));
+      isFullClose = newDue <= 0.005;
+
+      const nextPartials = [
+        ...prevPartials,
+        { amount: appliedAmt, mode: newMode, date: todayISO, atMs: Date.now() }
+      ];
+
+      const saleUpdate = {
+        paidAmount: newPaid,
+        dueAmount: isFullClose ? 0 : newDue,
+        partialPayments: nextPartials,
+        paymentMode: isFullClose ? newMode : "Udhaar",
+        udhaarSettled: isFullClose,
+        settledVia: isFullClose ? newMode : "",
+        settledDate: isFullClose ? todayISO : ""
+      };
+      if (isFullClose) {
+        saleUpdate.settledAt = serverTimestamp();
+      }
+
+      tx.update(saleRef, saleUpdate);
+
+      const repRef = doc(db, `stores/${uid}/dailyReports/${fresh.date}`);
+      tx.set(
+        repRef,
+        {
+          date: fresh.date,
+          udhaar: increment(-appliedAmt),
+          [newMode.toLowerCase()]: increment(appliedAmt)
+        },
+        { merge: true }
+      );
+
+      updatedSaleObj = { id: saleId, ...fresh, ...saleUpdate };
     });
 
-    batch.set(
-      doc(db, `stores/${uid}/dailyReports/${sale.date}`),
-      {
-        udhaar: increment(-totalVal),
-        [newMode.toLowerCase()]: increment(totalVal)
-      },
-      { merge: true }
-    );
-
-    await batch.commit();
     document.getElementById("settle-modal").classList.add("hidden");
-    showToast(t("toastUdhaarSettled"));
-    await loadReportData();
+    showToast(isFullClose ? t("toastUdhaarSettled") : t("toastPartialPaymentSaved"));
+
+    if (updatedSaleObj) {
+      applySaleUpsertInMemory(updatedSaleObj);
+      if (isFullClose) {
+        state.khataSales = state.khataSales.filter((x) => x.id !== saleId);
+      } else {
+        const kIdx = state.khataSales.findIndex((x) => x.id === saleId);
+        if (kIdx >= 0) state.khataSales[kIdx] = updatedSaleObj;
+      }
+      if (!document.getElementById("khata-modal").classList.contains("hidden")) {
+        renderKhataModalList();
+      }
+    }
   } catch (err) {
     console.error("Settle Udhaar failed:", err);
-    showToast(err.message || t("toastActionError"), true);
+    if (err?.message === "ALREADY_SETTLED") {
+      showToast(t("toastAlreadySettled"));
+      document.getElementById("settle-modal").classList.add("hidden");
+      await loadReportData(true);
+    } else if (err?.message === "ALREADY_VOIDED") {
+      showToast(t("toastAlreadyVoided"), true);
+      document.getElementById("settle-modal").classList.add("hidden");
+      applySaleRemoveInMemory(saleId);
+    } else {
+      showToast(err.message || t("toastActionError"), true);
+    }
   } finally {
     btn.disabled = false;
   }
 }
 
+async function openKhataModal() {
+  if (!state.user) return;
+  const listEl = document.getElementById("khata-list");
+  listEl.innerHTML = `<p style="color:var(--md-on-surface-variant);text-align:center;padding:16px 0;">${esc(t("pleaseWait"))}</p>`;
+  document.getElementById("khata-modal").classList.remove("hidden");
+
+  try {
+    const q = query(
+      collection(db, `stores/${state.user.uid}/sales`),
+      where("paymentMode", "==", "Udhaar")
+    );
+    const snap = await getDocs(q);
+    state.khataSales = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((s) => getSaleDueAmount(s) > 0.005)
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    renderKhataModalList();
+  } catch (err) {
+    console.error("Khata load error:", err);
+    listEl.innerHTML = `<p style="color:var(--md-error);text-align:center;">${esc(err.message || t("toastActionError"))}</p>`;
+  }
+}
+
+function renderKhataModalList() {
+  const listEl = document.getElementById("khata-list");
+  const totalDue = round2(state.khataSales.reduce((acc, s) => acc + getSaleDueAmount(s), 0));
+  document.getElementById("khata-total-due").textContent = fmtInr(totalDue);
+
+  if (!state.khataSales.length) {
+    listEl.innerHTML = `<p style="color:var(--md-on-surface-variant);text-align:center;padding:16px 0;">${esc(t("khataEmpty"))}</p>`;
+    return;
+  }
+
+  // Group pending Udhaar bills by phone (preferred) or customer name
+  const groups = {};
+  for (const s of state.khataSales) {
+    const cleanPhone = String(s.customerPhone || "").replace(/\D/g, "");
+    const cleanName = String(s.customerName || "").trim();
+    const key = cleanPhone ? `ph:${cleanPhone}` : (cleanName ? `nm:${cleanName.toLowerCase()}` : "walkin");
+    if (!groups[key]) {
+      groups[key] = {
+        key,
+        name: cleanName || t("walkInCustomer"),
+        phone: s.customerPhone || "",
+        totalDue: 0,
+        bills: []
+      };
+    }
+    if (!groups[key].name || groups[key].name === t("walkInCustomer")) {
+      if (cleanName) groups[key].name = cleanName;
+    }
+    if (!groups[key].phone && s.customerPhone) groups[key].phone = s.customerPhone;
+    const due = getSaleDueAmount(s);
+    groups[key].totalDue = round2(groups[key].totalDue + due);
+    groups[key].bills.push(s);
+  }
+
+  const sortedCustomers = Object.values(groups).sort((a, b) => b.totalDue - a.totalDue);
+
+  listEl.innerHTML = sortedCustomers
+    .map((cust) => {
+      const billsHtml = cust.bills
+        .map((b) => {
+          const paid = getSalePaidAmount(b);
+          const due = getSaleDueAmount(b);
+          return `
+          <div class="khata-bill-row">
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:0.86rem;">${esc(b.invoiceNo)} • ${esc(b.date)}</div>
+              <div style="font-size:0.78rem;color:var(--md-on-surface-variant);">
+                ${esc(t("invTotalLabel"))}: ₹${safeMoney(b.total).toFixed(2)}
+                ${paid > 0.005 ? ` • ${esc(t("khataPaidSoFar"))}: ₹${paid.toFixed(2)}` : ""}
+                • <strong style="color:var(--md-warn);">${esc(t("khataBalanceDue"))}: ₹${due.toFixed(2)}</strong>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm khata-pay-btn" data-id="${esc(b.id)}">${esc(t("khataPayBtn"))}</button>
+              <button type="button" class="btn btn-outline btn-sm khata-view-btn" data-id="${esc(b.id)}">${esc(t("viewBill"))}</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      return `
+      <div class="khata-card">
+        <div class="khata-card-head">
+          <div>
+            <div style="font-weight:800;font-size:0.98rem;">${esc(cust.name)}</div>
+            <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">
+              ${cust.phone ? `${esc(cust.phone)} • ` : ""}${cust.bills.length} ${esc(t("khataBillsPending"))}
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-weight:800;font-size:1.05rem;color:var(--md-warn);">₹${cust.totalDue.toFixed(2)}</div>
+            <button type="button" class="btn btn-wa-text btn-sm khata-remind-btn" data-key="${esc(cust.key)}" style="margin-top:4px;">
+              <span class="material-symbols-rounded" style="font-size:15px;">chat</span>
+              <span>${esc(t("khataSendReminderBtn"))}</span>
+            </button>
+          </div>
+        </div>
+        ${billsHtml}
+      </div>`;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".khata-pay-btn").forEach((b) => {
+    b.addEventListener("click", () => openSettleModal(b.dataset.id));
+  });
+  listEl.querySelectorAll(".khata-view-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const s = findSaleByIdAnywhere(b.dataset.id);
+      if (s) openInvoiceModal(s, { ...state.invoiceConfig, shopName: getActiveShopName() }, false);
+    });
+  });
+  listEl.querySelectorAll(".khata-remind-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const cust = sortedCustomers.find((c) => c.key === b.dataset.key);
+      if (!cust) return;
+      const shop = getActiveShopName();
+      const upi = state.invoiceConfig?.upiId ? `\nUPI ID: ${state.invoiceConfig.upiId}` : "";
+      const billLines = cust.bills
+        .map((x) => `• ${x.invoiceNo} (${x.date}): ₹${getSaleDueAmount(x).toFixed(2)}`)
+        .join("\n");
+      const msg =
+        getLang() === "hi"
+          ? `नमस्ते ${cust.name} जी,\n*${shop}* पर आपका कुल बकाया उधार *₹${cust.totalDue.toFixed(2)}* है:\n${billLines}${upi}\nकृपया सुविधा अनुसार भुगतान करें। धन्यवाद!`
+          : `Hello ${cust.name},\nGentle reminder from *${shop}*: Your total pending balance is *₹${cust.totalDue.toFixed(2)}*:\n${billLines}${upi}\nThank you!`;
+      const phone = normalizeWaPhone(cust.phone);
+      const waUrl = phone
+        ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      window.open(waUrl, "_blank", "noopener");
+    });
+  });
+}
+
 // ---------- EDIT PREVIOUS BILL ----------
 function startEditingSale(saleId) {
-  const sale = state.sales.find((x) => x.id === saleId);
+  const sale = findSaleByIdAnywhere(saleId);
   if (!sale) return;
 
   state.editingSale = structuredClone(sale);
+  state.editingRefreshedPrices = false;
   state.cart = {};
 
   for (const line of sale.items || []) {
@@ -1301,23 +1735,23 @@ function startEditingSale(saleId) {
         }
       };
     } else {
-      const invExists = state.items.some((it) => it.id === line.id);
+      const histSnap = {
+        id: line.id,
+        name: line.name,
+        price: safeMoney(line.mrp ?? line.price),
+        costPrice: safeMoney(line.costPrice || 0),
+        minPrice: safeMoney(line.minPrice || 0),
+        unit: line.unit || "pcs",
+        sizeTag: line.sizeTag || ""
+      };
       state.cart[line.id] = {
         qty: round2(line.qty),
+        maxOriginalQty: round2(line.qty),
         discountType: line.discountType === "amount" ? "amount" : "percent",
         discountVal: round2(line.discountVal || 0),
         isAutoAmount: false,
-        snapshotItem: invExists
-          ? null
-          : {
-              id: line.id,
-              name: line.name,
-              price: safeMoney(line.mrp ?? line.price),
-              costPrice: safeMoney(line.costPrice || 0),
-              minPrice: safeMoney(line.minPrice || 0),
-              unit: line.unit || "pcs",
-              sizeTag: line.sizeTag || ""
-            }
+        historicalItem: histSnap,
+        snapshotItem: histSnap
       };
     }
   }
@@ -1394,7 +1828,7 @@ function renderPosCatalog() {
       const oos = avail <= 0;
       const discTag = formatAutoDiscTag(it);
       return `
-      <div class="item-card pos-tile ${inCartQty ? "in-cart" : ""} ${oos ? "oos" : ""}" data-id="${it.id}">
+      <div class="item-card pos-tile ${inCartQty ? "in-cart" : ""} ${oos ? "oos" : ""}" data-id="${esc(it.id)}">
         ${inCartQty ? `<div class="cart-qty-badge ${state.lastTappedItemId === it.id ? "badge-bounce" : ""}">${inCartQty}</div>` : ""}
         <div class="pos-tile-main">
           <div class="item-name">${esc(it.name)}</div>
@@ -1405,7 +1839,7 @@ function renderPosCatalog() {
           </div>
         </div>
         <div class="pos-tile-side">
-          <div class="item-price">₹${Number(it.price).toFixed(2)}</div>
+          <div class="item-price">₹${safeMoney(it.price).toFixed(2)}</div>
           ${stockBadgeHTML(it)}
         </div>
       </div>`;
@@ -1429,11 +1863,16 @@ function addToCart(cartKey, delta) {
 
   const item = state.items.find((x) => x.id === cartKey);
   if (!item) {
-    // Legacy deleted item while editing old bill: only allow decrementing or keeping <= original qty
     if (existing) {
+      const maxLegacy = round2(existing.maxOriginalQty || existing.qty);
       const next = round2(existing.qty + delta);
       if (next <= 0) delete state.cart[cartKey];
-      else existing.qty = next;
+      else if (next > maxLegacy) {
+        showToast(t("qtyExceedsStock"), true);
+        return;
+      } else {
+        existing.qty = next;
+      }
       renderCart();
     }
     return;
@@ -1486,8 +1925,12 @@ function setCartQty(cartKey, rawVal) {
   const item = state.items.find((x) => x.id === cartKey);
   if (!item) {
     if (existing) {
+      const maxLegacy = round2(existing.maxOriginalQty || existing.qty);
       if (isNaN(parsed) || parsed <= 0) delete state.cart[cartKey];
-      else existing.qty = parsed;
+      else {
+        if (parsed > maxLegacy) showToast(t("qtyExceedsStock"), true);
+        existing.qty = Math.min(parsed, maxLegacy);
+      }
       renderCart();
     }
     return;
@@ -1723,6 +2166,7 @@ function renderCart() {
 }
 
 async function completeSale() {
+  checkMidnightRollover();
   const calc = computeCartBreakdown();
   if (!calc.lines.length || !state.user) return;
 
@@ -1740,6 +2184,11 @@ async function completeSale() {
     const uid = state.user.uid;
     const mode = normalizePayMode(state.paymentMode);
     const modeKey = mode.toLowerCase();
+
+    const cappedBillDiscountVal =
+      calc.billDiscountType === "amount"
+        ? round2(Math.min(calc.subtotalAfterItemDisc, calc.billDiscountVal))
+        : calc.billDiscountVal;
 
     const saleItems = calc.lines.map((line) => ({
       id: line.cartKey,
@@ -1766,19 +2215,65 @@ async function completeSale() {
     const unitsCount = round2(saleItems.reduce((acc, x) => acc + x.qty, 0));
     const custName = document.getElementById("pos-cust-name").value.trim();
     const custPhone = document.getElementById("pos-cust-phone").value.trim();
-
-    const batch = writeBatch(db);
+    const cfgWithRealName = { ...state.invoiceConfig, shopName: getActiveShopName() };
     let finalSaleObj = null;
 
     if (state.editingSale) {
-      // --- UPDATE EXISTING BILL (ATOMIC STOCK & REPORT DELTA) ---
+      // --- UPDATE EXISTING BILL (ATOMIC STOCK & REPORT DELTA + CLEAN UDHAAR FLAGS) ---
       const oldSale = state.editingSale;
       const oldMode = normalizePayMode(oldSale.paymentMode);
-      const oldModeKey = oldMode.toLowerCase();
       const oldTotal = safeMoney(oldSale.total);
       const oldDisc = safeMoney(oldSale.totalDiscount);
       const oldUnits = round2((oldSale.items || []).reduce((acc, x) => acc + round2(x.qty), 0));
       const oldProfit = round2(oldSale.totalProfit || 0);
+
+      // Compute old payment split (handles partial payments too)
+      const oldSplit = { cash: 0, upi: 0, card: 0, udhaar: 0 };
+      const oldPartials = Array.isArray(oldSale.partialPayments) ? oldSale.partialPayments : [];
+      if (oldPartials.length > 0) {
+        let pSum = 0;
+        for (const pp of oldPartials) {
+          const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
+          oldSplit[mk] = round2(oldSplit[mk] + safeMoney(pp.amount));
+          pSum = round2(pSum + safeMoney(pp.amount));
+        }
+        oldSplit.udhaar = round2(Math.max(0, oldTotal - pSum));
+      } else {
+        oldSplit[oldMode.toLowerCase()] = oldTotal;
+      }
+
+      const newSplit = { cash: 0, upi: 0, card: 0, udhaar: 0 };
+      let nextPartials = [];
+      let nextPaid = mode === "Udhaar" ? 0 : calc.grandTotal;
+      let nextDue = mode === "Udhaar" ? calc.grandTotal : 0;
+      let nextUdhaarSettled = Boolean(oldSale.udhaarSettled);
+      let nextSettledVia = oldSale.settledVia || "";
+      let nextSettledDate = oldSale.settledDate || "";
+
+      if (mode === "Udhaar") {
+        // Preserve existing partial payments if staying Udhaar
+        const keptPaid = round2(oldPartials.reduce((a, p) => a + safeMoney(p.amount), 0));
+        if (keptPaid > 0 && keptPaid < calc.grandTotal) {
+          nextPartials = oldPartials;
+          nextPaid = keptPaid;
+          nextDue = round2(calc.grandTotal - keptPaid);
+          for (const pp of nextPartials) {
+            const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
+            newSplit[mk] = round2(newSplit[mk] + safeMoney(pp.amount));
+          }
+          newSplit.udhaar = nextDue;
+        } else {
+          newSplit.udhaar = calc.grandTotal;
+        }
+        nextUdhaarSettled = false;
+        nextSettledVia = "";
+        nextSettledDate = "";
+      } else {
+        newSplit[modeKey] = calc.grandTotal;
+        if (oldSale.udhaarSettled) {
+          nextSettledVia = mode;
+        }
+      }
 
       const updatedPayload = {
         invoiceNo: oldSale.invoiceNo,
@@ -1791,7 +2286,7 @@ async function completeSale() {
         subtotal: calc.markedSubtotal,
         itemDiscountTotal: calc.itemDiscountTotal,
         billDiscountType: calc.billDiscountType,
-        billDiscountVal: calc.billDiscountVal,
+        billDiscountVal: cappedBillDiscountVal,
         billDiscountAmount: calc.billDiscountAmount,
         overrideItemDiscounts: calc.overrideItemDiscounts,
         totalDiscount: calc.totalDiscount,
@@ -1799,10 +2294,17 @@ async function completeSale() {
         totalCost: calc.totalCost,
         totalProfit: calc.totalProfit,
         paymentMode: mode,
+        paidAmount: nextPaid,
+        dueAmount: nextDue,
+        partialPayments: nextPartials,
+        udhaarSettled: nextUdhaarSettled,
+        settledVia: nextSettledVia,
+        settledDate: nextSettledDate,
         isEdited: true,
         editedAt: serverTimestamp()
       };
 
+      const batch = writeBatch(db);
       batch.set(doc(db, `stores/${uid}/sales/${oldSale.id}`), updatedPayload, { merge: true });
 
       // Compute exact inventory stock deltas (oldQty - newQty)
@@ -1827,35 +2329,33 @@ async function completeSale() {
         }
       }
 
-      // Compute exact dailyReport deltas on original sale's date
       const reportUpdate = {
+        date: oldSale.date,
         revenue: increment(round2(calc.grandTotal - oldTotal)),
         unitsSold: increment(round2(unitsCount - oldUnits)),
         totalDiscount: increment(round2(calc.totalDiscount - oldDisc)),
-        profit: increment(round2(calc.totalProfit - oldProfit))
+        profit: increment(round2(calc.totalProfit - oldProfit)),
+        cash: increment(round2(newSplit.cash - oldSplit.cash)),
+        upi: increment(round2(newSplit.upi - oldSplit.upi)),
+        card: increment(round2(newSplit.card - oldSplit.card)),
+        udhaar: increment(round2(newSplit.udhaar - oldSplit.udhaar))
       };
-      if (oldModeKey === modeKey) {
-        reportUpdate[modeKey] = increment(round2(calc.grandTotal - oldTotal));
-      } else {
-        reportUpdate[oldModeKey] = increment(-oldTotal);
-        reportUpdate[modeKey] = increment(calc.grandTotal);
-      }
       batch.set(doc(db, `stores/${uid}/dailyReports/${oldSale.date}`), reportUpdate, { merge: true });
 
       await batch.commit();
       finalSaleObj = { id: oldSale.id, ...updatedPayload };
       state.editingSale = null;
+      state.editingRefreshedPrices = false;
       updateEditingBannerUI();
       showToast(t("toastBillUpdated"));
     } else {
-      // --- NEW BILL ---
+      // --- NEW BILL (ATOMIC TRANSACTION FOR SEQUENTIAL MODE TO PREVENT DUPLICATE NUMBERS) ---
       const today = getLocalDateISO();
       const now = new Date();
-      const cfgWithRealName = { ...state.invoiceConfig, shopName: getActiveShopName() };
-      const invoiceNo = generateSmartInvoiceNo(cfgWithRealName, now);
+      const saleRef = doc(collection(db, `stores/${uid}/sales`));
+      const isSeq = state.invoiceConfig.invoiceNoMode === "sequential";
 
-      const salePayload = {
-        invoiceNo,
+      const basePayload = {
         date: today,
         displayTime: now.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
         createdAtMs: now.getTime(),
@@ -1866,50 +2366,81 @@ async function completeSale() {
         subtotal: calc.markedSubtotal,
         itemDiscountTotal: calc.itemDiscountTotal,
         billDiscountType: calc.billDiscountType,
-        billDiscountVal: calc.billDiscountVal,
+        billDiscountVal: cappedBillDiscountVal,
         billDiscountAmount: calc.billDiscountAmount,
         overrideItemDiscounts: calc.overrideItemDiscounts,
         totalDiscount: calc.totalDiscount,
         total: calc.grandTotal,
         totalCost: calc.totalCost,
         totalProfit: calc.totalProfit,
-        paymentMode: mode
+        paymentMode: mode,
+        paidAmount: mode === "Udhaar" ? 0 : calc.grandTotal,
+        dueAmount: mode === "Udhaar" ? calc.grandTotal : 0,
+        partialPayments: []
       };
 
-      const saleRef = doc(collection(db, `stores/${uid}/sales`));
-      batch.set(saleRef, salePayload);
+      if (isSeq) {
+        const invCfgRef = doc(db, `stores/${uid}/meta/invoiceConfig`);
+        let allocatedNo = "";
+        await runTransaction(db, async (tx) => {
+          const cfgSnap = await tx.get(invCfgRef);
+          const serverCfg = cfgSnap.exists() ? { ...cfgWithRealName, ...cfgSnap.data(), shopName: cfgWithRealName.shopName } : cfgWithRealName;
+          const serverNext = Math.max(1, Math.floor(Number(serverCfg.nextInvoiceNo || 1001)));
+          allocatedNo = generateSmartInvoiceNo({ ...serverCfg, nextInvoiceNo: serverNext }, now);
 
-      for (const line of saleItems) {
-        if (line.isMisc) continue;
-        batch.update(doc(db, `stores/${uid}/items/${line.id}`), {
-          stock: increment(-line.qty),
-          updatedAt: serverTimestamp()
+          tx.set(saleRef, { invoiceNo: allocatedNo, ...basePayload });
+          for (const line of saleItems) {
+            if (line.isMisc) continue;
+            tx.update(doc(db, `stores/${uid}/items/${line.id}`), {
+              stock: increment(-line.qty),
+              updatedAt: serverTimestamp()
+            });
+          }
+          tx.set(
+            doc(db, `stores/${uid}/dailyReports/${today}`),
+            {
+              date: today,
+              revenue: increment(calc.grandTotal),
+              orders: increment(1),
+              [modeKey]: increment(calc.grandTotal),
+              unitsSold: increment(unitsCount),
+              totalDiscount: increment(calc.totalDiscount),
+              profit: increment(calc.totalProfit)
+            },
+            { merge: true }
+          );
+          tx.set(invCfgRef, { nextInvoiceNo: serverNext + 1 }, { merge: true });
         });
-      }
+        finalSaleObj = { id: saleRef.id, invoiceNo: allocatedNo, ...basePayload };
+      } else {
+        const invoiceNo = generateSmartInvoiceNo(cfgWithRealName, now);
+        const salePayload = { invoiceNo, ...basePayload };
+        const batch = writeBatch(db);
+        batch.set(saleRef, salePayload);
 
-      batch.set(
-        doc(db, `stores/${uid}/dailyReports/${today}`),
-        {
-          revenue: increment(calc.grandTotal),
-          orders: increment(1),
-          [modeKey]: increment(calc.grandTotal),
-          unitsSold: increment(unitsCount),
-          totalDiscount: increment(calc.totalDiscount),
-          profit: increment(calc.totalProfit)
-        },
-        { merge: true }
-      );
-
-      if (state.invoiceConfig.invoiceNoMode === "sequential") {
+        for (const line of saleItems) {
+          if (line.isMisc) continue;
+          batch.update(doc(db, `stores/${uid}/items/${line.id}`), {
+            stock: increment(-line.qty),
+            updatedAt: serverTimestamp()
+          });
+        }
         batch.set(
-          doc(db, `stores/${uid}/meta/invoiceConfig`),
-          { nextInvoiceNo: increment(1) },
+          doc(db, `stores/${uid}/dailyReports/${today}`),
+          {
+            date: today,
+            revenue: increment(calc.grandTotal),
+            orders: increment(1),
+            [modeKey]: increment(calc.grandTotal),
+            unitsSold: increment(unitsCount),
+            totalDiscount: increment(calc.totalDiscount),
+            profit: increment(calc.totalProfit)
+          },
           { merge: true }
         );
+        await batch.commit();
+        finalSaleObj = { id: saleRef.id, ...salePayload };
       }
-
-      await batch.commit();
-      finalSaleObj = { id: saleRef.id, ...salePayload };
       showToast(t("toastSaleDone"));
     }
 
@@ -1924,8 +2455,10 @@ async function completeSale() {
     renderCart();
     renderPosCatalog();
 
-    await loadReportData();
-    openInvoiceModal(finalSaleObj, state.invoiceConfig, false);
+    // Update Home KPIs & Bills Log in memory (0 extra Firestore reads!)
+    applySaleUpsertInMemory(finalSaleObj);
+    checkCsvBackupNudge();
+    openInvoiceModal(finalSaleObj, cfgWithRealName, false);
   } catch (err) {
     console.error("Checkout/Update failed:", err);
     showToast(err.message || t("toastActionError"), true);
@@ -1935,53 +2468,90 @@ async function completeSale() {
 
 async function voidSale(saleId, btnEl) {
   if (!confirm(t("confirmVoid"))) return;
-  const sale = state.sales.find((x) => x.id === saleId);
-  if (!sale || !state.user) return;
+  const localSale = findSaleByIdAnywhere(saleId);
+  if (!localSale || !state.user) return;
 
   if (btnEl) btnEl.disabled = true;
 
   try {
     const uid = state.user.uid;
-    const batch = writeBatch(db);
-    batch.delete(doc(db, `stores/${uid}/sales/${saleId}`));
+    const saleRef = doc(db, `stores/${uid}/sales/${saleId}`);
 
-    let unitsCount = 0;
-    for (const line of sale.items || []) {
-      const q = round2(line.qty || 0);
-      unitsCount = round2(unitsCount + q);
-      if (line.isMisc || String(line.id || "").startsWith("misc_")) continue;
-      if (state.items.some((it) => it.id === line.id) && q > 0) {
-        batch.update(doc(db, `stores/${uid}/items/${line.id}`), {
-          stock: increment(q)
-        });
+    // Atomic transaction prevents double-void & double stock restoration across devices!
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(saleRef);
+      if (!snap.exists()) throw new Error("ALREADY_VOIDED");
+      const sale = snap.data();
+
+      // Pre-read all non-misc item docs first (Firestore requires all reads before writes)
+      const stockToRestore = {};
+      let unitsCount = 0;
+      for (const line of sale.items || []) {
+        const q = round2(line.qty || 0);
+        unitsCount = round2(unitsCount + q);
+        if (line.isMisc || String(line.id || "").startsWith("misc_") || q <= 0) continue;
+        stockToRestore[line.id] = round2((stockToRestore[line.id] || 0) + q);
       }
-    }
 
-    const modeKey = normalizePayMode(sale.paymentMode).toLowerCase();
-    const totalVal = safeMoney(sale.total);
-    const discVal = safeMoney(sale.totalDiscount);
-    const profVal = round2(sale.totalProfit || 0);
+      const existingItemRefs = [];
+      for (const [id, qty] of Object.entries(stockToRestore)) {
+        const iRef = doc(db, `stores/${uid}/items/${id}`);
+        const iSnap = await tx.get(iRef);
+        if (iSnap.exists()) existingItemRefs.push({ ref: iRef, qty });
+      }
 
-    batch.set(
-      doc(db, `stores/${uid}/dailyReports/${sale.date}`),
-      {
+      // Now execute all writes atomically
+      tx.delete(saleRef);
+      for (const { ref, qty } of existingItemRefs) {
+        tx.update(ref, { stock: increment(qty), updatedAt: serverTimestamp() });
+      }
+
+      const totalVal = safeMoney(sale.total);
+      const discVal = safeMoney(sale.totalDiscount);
+      const profVal = round2(sale.totalProfit || 0);
+      const reportDelta = {
+        date: sale.date,
         revenue: increment(-totalVal),
         orders: increment(-1),
-        [modeKey]: increment(-totalVal),
         unitsSold: increment(-unitsCount),
         totalDiscount: increment(-discVal),
         profit: increment(-profVal)
-      },
-      { merge: true }
-    );
+      };
 
-    await batch.commit();
+      const partials = Array.isArray(sale.partialPayments) ? sale.partialPayments : [];
+      if (partials.length > 0) {
+        const split = { cash: 0, upi: 0, card: 0 };
+        let paidSum = 0;
+        for (const pp of partials) {
+          const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
+          split[mk] = round2(split[mk] + safeMoney(pp.amount));
+          paidSum = round2(paidSum + safeMoney(pp.amount));
+        }
+        const remDue = round2(Math.max(0, totalVal - paidSum));
+        if (split.cash > 0) reportDelta.cash = increment(-split.cash);
+        if (split.upi > 0) reportDelta.upi = increment(-split.upi);
+        if (split.card > 0) reportDelta.card = increment(-split.card);
+        if (remDue > 0) reportDelta.udhaar = increment(-remDue);
+      } else {
+        const modeKey = normalizePayMode(sale.paymentMode).toLowerCase();
+        reportDelta[modeKey] = increment(-totalVal);
+      }
+
+      tx.set(doc(db, `stores/${uid}/dailyReports/${sale.date}`), reportDelta, { merge: true });
+    });
+
     showToast(t("toastSaleVoided"));
-    await loadReportData();
+    applySaleRemoveInMemory(saleId);
+    state.khataSales = state.khataSales.filter((x) => x.id !== saleId);
   } catch (err) {
     console.error("Void sale failed:", err);
-    showToast(err.message || t("toastActionError"), true);
-    if (btnEl) btnEl.disabled = false;
+    if (err?.message === "ALREADY_VOIDED") {
+      showToast(t("toastAlreadyVoided"));
+      applySaleRemoveInMemory(saleId);
+    } else {
+      showToast(err.message || t("toastActionError"), true);
+      if (btnEl) btnEl.disabled = false;
+    }
   }
 }
 
@@ -1993,7 +2563,7 @@ function renderManageItems() {
   const q = state.manageSearch.trim().toLowerCase();
   const list = q
     ? state.items.filter((it) =>
-        `${it.name} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase().includes(q)
+        `${it.name} ${it.sku || ""} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase().includes(q)
       )
     : state.items;
 
@@ -2021,10 +2591,10 @@ function renderManageItems() {
           </div>
         </div>
         <div class="item-foot">
-          <div class="item-price">₹${Number(it.price).toFixed(2)}</div>
+          <div class="item-price">₹${safeMoney(it.price).toFixed(2)}</div>
           <div style="display:flex;align-items:center;gap:6px;">
             ${stockBadgeHTML(it)}
-            <button type="button" class="icon-btn edit-item-trigger" data-id="${it.id}" style="width:34px;height:34px;">
+            <button type="button" class="icon-btn edit-item-trigger" data-id="${esc(it.id)}" style="width:34px;height:34px;">
               <span class="material-symbols-rounded" style="font-size:18px;">edit</span>
             </button>
           </div>
@@ -2258,7 +2828,7 @@ function openDangerConfirmModal(actionType) {
   document.getElementById("danger-modal-title").textContent = isReset ? t("resetStoreWarnTitle") : t("clearInvWarnTitle");
   document.getElementById("danger-modal-body").textContent = isReset ? t("resetStoreWarnBody") : t("clearInvWarnBody");
   document.getElementById("danger-modal-stats").textContent = isReset
-    ? `${state.items.length} ${t("itemsWord")} + ALL Bills & Daily Reports`
+    ? `${state.items.length} ${t("itemsWord")} + ${t("allBillsReportsWord")}`
     : `${state.items.length} ${t("itemsWord")}`;
   document.getElementById("danger-phrase-display").textContent = phrase;
 
@@ -2296,19 +2866,26 @@ async function executeDangerAction() {
       ];
       await deleteCollectionDocsChunked(allRefs);
 
-      const preset = getPreset(state.profile?.shopType);
+      let resetGroups = getPreset(state.profile?.shopType).groups;
+      if (state.profile?.moduleId) {
+        const modRestore = await fetchOnlineModuleByTypeId(`mod:${state.profile.moduleId}`);
+        if (modRestore?.groups && Object.keys(modRestore.groups).length) {
+          resetGroups = modRestore.groups;
+        }
+      }
       const resetBatch = writeBatch(db);
-      resetBatch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: preset.groups });
+      resetBatch.set(doc(db, `stores/${uid}/meta/taxonomy`), { groups: resetGroups });
       resetBatch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), { nextInvoiceNo: 1001 }, { merge: true });
       await resetBatch.commit();
 
       state.cart = {};
       state.editingSale = null;
-      state.invoiceConfigLoaded = false;
-      state.invoiceConfig = getDefaultInvoiceConfig("");
+      state.editingRefreshedPrices = false;
+      state.periodSalesCache = {};
+      state.khataSales = [];
       state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
       updateEditingBannerUI();
-      await loadReportData();
+      await loadReportData(true);
       showToast(t("toastStoreResetDone"));
     } else {
       const itemsSnap = await getDocs(collection(db, `stores/${uid}/items`));
@@ -2367,7 +2944,10 @@ function validateShopModule(obj) {
             costPrice: safeMoney(it.costPrice || 0),
             minPrice: safeMoney(it.minPrice || 0),
             autoDiscountType: ["percent", "amount"].includes(it.autoDiscountType) ? it.autoDiscountType : "none",
-            autoDiscountVal: safeMoney(it.autoDiscountVal || 0),
+            autoDiscountVal:
+              it.autoDiscountType === "percent"
+                ? Math.min(100, safeMoney(it.autoDiscountVal || 0))
+                : safeMoney(it.autoDiscountVal || 0),
             unit: String(it.unit || "pcs").trim() || "pcs",
             sizeTag: String(it.sizeTag || "").trim(),
             stock: 0,
@@ -2400,7 +2980,7 @@ function renderStagedModulePreview() {
   const groupCount = Object.keys(mod.groups).length;
   const subCount = Object.values(mod.groups).reduce((a, b) => a + b.length, 0);
   document.getElementById("module-preview-name").textContent = `${t("modulePreviewTitle")}: ${mod.name[lang] || mod.name.en}`;
-  document.getElementById("module-preview-stats").textContent = `${groupCount} Groups • ${subCount} Subgroups • ${mod.items.length} ${t("itemsWord")}`;
+  document.getElementById("module-preview-stats").textContent = `${groupCount} ${t("groupsWord")} • ${subCount} ${t("subgroupsWord")} • ${mod.items.length} ${t("itemsWord")}`;
   document.getElementById("module-import-replace-btn").classList.toggle("hidden", state.items.length > 0);
   box.classList.remove("hidden");
 }
@@ -2417,7 +2997,8 @@ function stageModuleForPreview(rawObj) {
 
 async function applyStagedModule(mode) {
   const mod = state.stagedModule;
-  if (!mod || !state.user) return;
+  if (!mod || !state.user || state.isImportingModule) return;
+  state.isImportingModule = true;
   const uid = state.user.uid;
   const mergeBtn = document.getElementById("module-import-merge-btn");
   const replaceBtn = document.getElementById("module-import-replace-btn");
@@ -2451,7 +3032,8 @@ async function applyStagedModule(mode) {
 
     // Deduplicate by name + sizeTag so readymade clothes size variants are preserved
     const makeKey = (name, sizeTag) => `${String(name || "").trim().toLowerCase()}|${String(sizeTag || "").trim().toLowerCase()}`;
-    const existingKeys = new Set(state.items.map((i) => makeKey(i.name, i.sizeTag)));
+    const freshItemsSnap = await getDocs(collection(db, `stores/${uid}/items`));
+    const existingKeys = new Set(freshItemsSnap.docs.map((d) => makeKey(d.data().name, d.data().sizeTag)));
     const newItems = mod.items.filter((it) => {
       const k = makeKey(it.name, it.sizeTag);
       if (existingKeys.has(k)) return false;
@@ -2478,6 +3060,7 @@ async function applyStagedModule(mode) {
     console.error("Module import error:", err);
     showToast(err.message || t("toastActionError"), true);
   } finally {
+    state.isImportingModule = false;
     mergeBtn.disabled = false;
     replaceBtn.disabled = false;
   }
@@ -2582,6 +3165,94 @@ async function loadOnlineModulesCatalog() {
   }
 }
 
+// ---------- CAMERA BARCODE SCANNER (Native BarcodeDetector + USB/HID Fallback) ----------
+function stopBarcodeScanner() {
+  state.scanner.active = false;
+  if (state.scanner.rafId) {
+    cancelAnimationFrame(state.scanner.rafId);
+    state.scanner.rafId = null;
+  }
+  if (state.scanner.stream) {
+    state.scanner.stream.getTracks().forEach((tr) => tr.stop());
+    state.scanner.stream = null;
+  }
+  const vid = document.getElementById("scanner-video");
+  if (vid) vid.srcObject = null;
+  document.getElementById("scanner-modal")?.classList.add("hidden");
+}
+
+function handleScannedBarcode(code, targetMode) {
+  const clean = String(code || "").trim();
+  if (!clean) return;
+  stopBarcodeScanner();
+
+  if (targetMode === "item_sku") {
+    const skuInp = document.getElementById("item-sku");
+    if (skuInp) {
+      skuInp.value = clean;
+      skuInp.focus();
+    }
+    return;
+  }
+
+  // POS mode: look up item by exact SKU/barcode
+  const match = state.items.find((it) => String(it.sku || "").trim().toLowerCase() === clean.toLowerCase());
+  if (match) {
+    addToCart(match.id, 1);
+    showToast(`${t("toastBarcodeAdded")} ${match.name}`);
+  } else {
+    showToast(`${t("toastBarcodeNotFound")} ${clean}`, true);
+  }
+}
+
+async function openBarcodeScanner(targetMode = "pos") {
+  if (!("BarcodeDetector" in window) || !navigator.mediaDevices?.getUserMedia) {
+    showToast(t("scannerUnsupported"), true);
+    return;
+  }
+
+  state.scanner.targetMode = targetMode;
+  const modal = document.getElementById("scanner-modal");
+  const vid = document.getElementById("scanner-video");
+  modal.classList.remove("hidden");
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
+    });
+    state.scanner.stream = stream;
+    state.scanner.active = true;
+    vid.srcObject = stream;
+    await vid.play();
+
+    const detector = new window.BarcodeDetector({
+      formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"]
+    });
+
+    const scanLoop = async () => {
+      if (!state.scanner.active) return;
+      try {
+        if (vid.readyState >= 2) {
+          const codes = await detector.detect(vid);
+          if (codes && codes.length > 0 && codes[0].rawValue) {
+            handleScannedBarcode(codes[0].rawValue, targetMode);
+            return;
+          }
+        }
+      } catch {
+        // Ignore transient decode frame errors
+      }
+      state.scanner.rafId = requestAnimationFrame(scanLoop);
+    };
+    state.scanner.rafId = requestAnimationFrame(scanLoop);
+  } catch (err) {
+    console.warn("Camera scanner error:", err);
+    stopBarcodeScanner();
+    showToast(t("scannerCamDenied"), true);
+  }
+}
+
 // ---------- MODALS: ITEM & RESTOCK ----------
 function updateItemModalPricingHint() {
   const mrp = safeMoney(document.getElementById("item-price").value);
@@ -2674,6 +3345,7 @@ function openItemModal(itemId = null) {
 
   document.getElementById("item-edit-id").value = existing ? existing.id : "";
   document.getElementById("item-name").value = existing ? existing.name : "";
+  document.getElementById("item-sku").value = existing ? (existing.sku || "") : "";
   document.getElementById("item-price").value = existing ? existing.price : "";
   document.getElementById("item-cost-price").value = existing && existing.costPrice ? existing.costPrice : "";
   document.getElementById("item-min-price").value = existing && existing.minPrice ? existing.minPrice : "";
@@ -2714,6 +3386,7 @@ function populateInvoiceForm() {
   document.getElementById("inv-prefix").value = (!c.prefix || (invMode === "smart" && c.prefix === "INV-")) ? "" : c.prefix;
   document.getElementById("inv-next-no").value = c.nextInvoiceNo || 1001;
   document.getElementById("inv-disc-presets").value = parseDiscountPresets(c.discountPresets).join(", ");
+  document.getElementById("inv-paper-size").value = ["58mm", "80mm"].includes(c.paperSize) ? c.paperSize : "a5";
   document.getElementById("inv-footer").value = c.footerNote || "";
 
   document.getElementById("tg-tagline").checked = tg.tagline !== false;
@@ -2738,6 +3411,7 @@ function readInvoiceForm() {
     gstin: document.getElementById("inv-gstin").value.trim(),
     upiId: document.getElementById("inv-upi").value.trim(),
     invoiceNoMode: invNoMode,
+    paperSize: ["58mm", "80mm"].includes(document.getElementById("inv-paper-size").value) ? document.getElementById("inv-paper-size").value : "a5",
     prefix: rawPrefix,
     nextInvoiceNo: Math.max(1, Math.floor(Number(document.getElementById("inv-next-no").value || 1001))),
     discountPresets: parseDiscountPresets(document.getElementById("inv-disc-presets").value),
@@ -2761,12 +3435,12 @@ function getSampleSale(cfg) {
     invoiceNo: generateSmartInvoiceNo(cfg, new Date()),
     displayTime: new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
     createdAtMs: Date.now(),
-    customerName: "Rahul Verma",
+    customerName: t("sampleCustomer"),
     customerPhone: "9876543210",
     paymentMode: "UPI",
     items: [
-      { name: "Sample Item A", qty: 2, unit: "pcs", mrp: 150, price: 150, lineMrp: 300, discountType: "percent", discountVal: 10, discountAmount: 30, lineTotal: 270 },
-      { name: "Sample Item B", qty: 1, unit: "pkt", mrp: 100, price: 100, lineMrp: 100, discountType: "percent", discountVal: 0, discountAmount: 0, lineTotal: 100 }
+      { name: t("sampleItemA"), qty: 2, unit: "pcs", mrp: 150, price: 150, lineMrp: 300, discountType: "percent", discountVal: 10, discountAmount: 30, lineTotal: 270 },
+      { name: t("sampleItemB"), qty: 1, unit: "pkt", mrp: 100, price: 100, lineMrp: 100, discountType: "percent", discountVal: 0, discountAmount: 0, lineTotal: 100 }
     ],
     subtotal: 400,
     itemDiscountTotal: 30,
@@ -2850,10 +3524,17 @@ async function maybePersistModalWaPhone(rawPhone) {
 }
 
 // ---------- RICH EXCEL-READY CSV BACKUPS ----------
-function downloadCSV(filename, rows) {
-  const csv = rows
-    .map((r) => r.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
-    .join("\n");
+function csvSafeCell(cell) {
+  let str = String(cell ?? "");
+  // Prevent Excel/Sheets formula injection while preserving legitimate negative numbers like -120.50
+  if (/^[=+\-@\t\r]/.test(str) && !/^-\d+(\.\d+)?$/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function downloadCSV(filename, rows, isStoreBackup = true) {
+  const csv = rows.map((r) => r.map(csvSafeCell).join(",")).join("\n");
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -2863,18 +3544,30 @@ function downloadCSV(filename, rows) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 3000);
+  if (isStoreBackup) recordCsvBackupTimestamp();
 }
 
-function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr) {
+function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr, isOwnerBackup = true) {
   const s = summary || aggregateSalesSummary(salesArr);
   const totalMrp = round2(salesArr.reduce((acc, x) => acc + safeMoney(x.subtotal ?? x.total), 0));
   const hasUdhaar = salesArr.some((x) => normalizePayMode(x.paymentMode) === "Udhaar");
   const exportedAt = new Date().toLocaleString("en-IN");
 
-  // Aggregate Item-wise Sales across the selected Day or Month
+  // Aggregate Item-wise Sales across the selected Day or Month (with exact bill-discount apportionment!)
   const itemAgg = {};
   for (const bill of salesArr) {
-    for (const it of bill.items || []) {
+    const billLines = bill.items || [];
+    const billDiscAmt = safeMoney(bill.billDiscountAmount || 0);
+    const billAfterItemDiscSum = round2(
+      billLines.reduce((acc, it) => {
+        const q = round2(it.qty || 0);
+        const mrpL = safeMoney(it.lineMrp ?? safeMoney(it.mrp ?? it.price) * q);
+        const dL = !bill.overrideItemDiscounts ? safeMoney(it.discountAmount || 0) : 0;
+        return acc + safeMoney(it.lineTotal ?? Math.max(0, mrpL - dL));
+      }, 0)
+    );
+
+    for (const it of billLines) {
       const key = `${it.name || "Item"}__${it.unit || "pcs"}`;
       if (!itemAgg[key]) {
         itemAgg[key] = {
@@ -2889,12 +3582,19 @@ function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr
       }
       const q = round2(it.qty || 0);
       const mrpLine = safeMoney(it.lineMrp ?? safeMoney(it.mrp ?? it.price) * q);
-      const discLine = !bill.overrideItemDiscounts ? safeMoney(it.discountAmount || 0) : 0;
-      const netLine = safeMoney(it.lineTotal ?? Math.max(0, mrpLine - discLine));
+      const itemDiscLine = !bill.overrideItemDiscounts ? safeMoney(it.discountAmount || 0) : 0;
+      const afterItemLine = safeMoney(it.lineTotal ?? Math.max(0, mrpLine - itemDiscLine));
+      const billDiscShare =
+        billAfterItemDiscSum > 0 && billDiscAmt > 0
+          ? round2((afterItemLine / billAfterItemDiscSum) * billDiscAmt)
+          : 0;
+      const totalLineDisc = round2(itemDiscLine + billDiscShare);
+      const effectiveNetLine = round2(Math.max(0, afterItemLine - billDiscShare));
+
       itemAgg[key].qty = round2(itemAgg[key].qty + q);
       itemAgg[key].grossMrp = round2(itemAgg[key].grossMrp + mrpLine);
-      itemAgg[key].disc = round2(itemAgg[key].disc + discLine);
-      itemAgg[key].net = round2(itemAgg[key].net + netLine);
+      itemAgg[key].disc = round2(itemAgg[key].disc + totalLineDisc);
+      itemAgg[key].net = round2(itemAgg[key].net + effectiveNetLine);
       itemAgg[key].profit = round2(itemAgg[key].profit + round2(it.lineProfit || 0));
     }
   }
@@ -2926,8 +3626,8 @@ function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr
         bill.invoiceNo || "",
         bill.date || "",
         bill.displayTime || bill.date || "",
-        bill.customerName || "Walk-in",
-        bill.customerPhone || "",
+        bill.customerName || t("walkInCustomer"),
+        bill.customerPhone ? ` ${bill.customerPhone}` : "",
         mode,
         status,
         (bill.items || []).length,
@@ -2951,21 +3651,12 @@ function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr
   ];
 
   const tag = `${periodMode === "month" ? "MonthlySales" : "DailySales"}-${periodLabel}${hasUdhaar ? "_WithUDHAAR" : ""}`;
-  downloadCSV(buildStampedFilename(shopName, tag, "csv"), rows);
+  downloadCSV(buildStampedFilename(shopName, tag, "csv"), rows, isOwnerBackup);
   showToast(t("toastSalesCsvDownloaded"));
 }
 
 // ---------- NAVIGATION, FULL BACK BUTTON & DOUBLE-BACK-TO-EXIT ----------
-const BACK_MODAL_IDS = ["danger-confirm-modal", "delete-group-modal", "help-modal", "invoice-modal", "settle-modal", "restock-modal", "misc-modal", "item-modal"];
-
-function updateTopBackButton() {
-  const btn = document.getElementById("top-back-btn");
-  if (!btn) return;
-  const shouldShow = Boolean(
-    state.user && (state.currentView !== "home" || (state.currentView === "admin" && state.admin.selectedUid))
-  );
-  btn.classList.toggle("hidden", !shouldShow);
-}
+const BACK_MODAL_IDS = ["scanner-modal", "danger-confirm-modal", "delete-group-modal", "khata-modal", "help-modal", "invoice-modal", "settle-modal", "restock-modal", "misc-modal", "item-modal"];
 
 function switchView(viewName, fromBack = false) {
   if (viewName === "admin" && !isSuperAdminUser(state.user)) return;
@@ -2981,7 +3672,6 @@ function switchView(viewName, fromBack = false) {
   document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
   document.getElementById(`view-${viewName}`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
-  updateTopBackButton();
   if (viewName === "settings") {
     renderSettingsPresetPicker();
     renderLiveInvoicePreview();
@@ -3000,14 +3690,30 @@ function armHistorySentinel() {
 }
 
 function initBackButtonSupport() {
-  try {
-    if (window.history && window.history.replaceState) {
-      window.history.replaceState({ sarthiRoot: true }, "");
-      window.history.pushState({ sarthiGuard: true }, "");
+  let gestureArmed = false;
+  const ensureArmed = () => {
+    try {
+      if (window.history && window.history.replaceState) {
+        if (!window.history.state?.sarthiGuard) {
+          window.history.replaceState({ sarthiRoot: true }, "");
+          window.history.pushState({ sarthiGuard: true }, "");
+        }
+      }
+    } catch {
+      // Ignore
     }
-  } catch {
-    // Ignore
-  }
+  };
+  ensureArmed();
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      if (!gestureArmed) {
+        gestureArmed = true;
+        ensureArmed();
+      }
+    },
+    { once: true, passive: true }
+  );
 
   window.addEventListener("popstate", () => {
     if (state.allowExitOnce) return;
@@ -3046,7 +3752,8 @@ function handleBackNavigation(isInAppButton = false) {
   for (const id of BACK_MODAL_IDS) {
     const el = document.getElementById(id);
     if (el && !el.classList.contains("hidden")) {
-      el.classList.add("hidden");
+      if (id === "scanner-modal") stopBarcodeScanner();
+      else el.classList.add("hidden");
       return true;
     }
   }
@@ -3272,13 +3979,17 @@ async function openAdminStoreInspector(targetUid) {
     document.getElementById("admin-period-month-btn").classList.remove("active");
     document.getElementById("admin-date-picker").classList.remove("hidden");
     document.getElementById("admin-month-picker").classList.add("hidden");
-    document.getElementById("admin-insp-shop-name").textContent = invCfg.shopName || prof.shopName || "Store";
+    const resolvedInspName =
+      (invCfg.shopName && invCfg.shopName !== "SarthiPOS Store" ? invCfg.shopName : "") ||
+      (prof.shopName && prof.shopName !== "SarthiPOS Store" ? prof.shopName : "") ||
+      dirMatch?.shopName ||
+      "Store";
+    document.getElementById("admin-insp-shop-name").textContent = resolvedInspName;
     document.getElementById("admin-insp-owner").textContent = `${prof.ownerEmail || dirMatch?.ownerEmail || ""} • UID: ${cleanUid}`;
 
     document.getElementById("admin-shops-list-wrap").classList.add("hidden");
     document.getElementById("admin-store-inspector").classList.remove("hidden");
-    updateTopBackButton();
-
+  
     switchAdminSubtab("bills");
     await loadAdminStorePeriod();
     renderAdminStoreInventory();
@@ -3358,8 +4069,8 @@ function renderAdminSalesList() {
       <div class="sale-row">
         <div>
           <div style="font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>${esc(s.invoiceNo)} • ₹${Number(s.total).toFixed(2)}</span>
-            ${isUdhaar ? `<span class="mini-tag udhaar-tag">${esc(t("udhaarPendingTag"))}</span>` : ""}
+            <span>${esc(s.invoiceNo)} • ₹${safeMoney(s.total).toFixed(2)}</span>
+            ${isUdhaar ? `<span class="mini-tag udhaar-tag">${esc(t("udhaarPendingTag"))}${getSalePaidAmount(s) > 0.005 ? ` (${esc(t("khataBalanceDue"))}: ₹${getSaleDueAmount(s).toFixed(2)})` : ""}</span>` : ""}
             ${saved > 0 ? `<span class="mini-tag disc-tag">−₹${saved.toFixed(2)}</span>` : ""}
           </div>
           <div style="font-size:0.8rem;color:var(--md-on-surface-variant);">
@@ -3367,7 +4078,7 @@ function renderAdminSalesList() {
             ${s.customerName ? ` • ${esc(s.customerName)}` : ""}
           </div>
         </div>
-        <button type="button" class="btn btn-tonal btn-sm admin-open-bill" data-id="${s.id}">${esc(t("viewBill"))}</button>
+        <button type="button" class="btn btn-tonal btn-sm admin-open-bill" data-id="${esc(s.id)}">${esc(t("viewBill"))}</button>
       </div>`;
     })
     .join("");
@@ -3385,7 +4096,7 @@ function renderAdminStoreInventory() {
   const q = state.admin.invSearch.trim().toLowerCase();
   const list = q
     ? state.admin.items.filter((it) =>
-        `${it.name} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase().includes(q)
+        `${it.name} ${it.sku || ""} ${it.group} ${it.subgroup} ${it.sizeTag || ""}`.toLowerCase().includes(q)
       )
     : state.admin.items;
 
@@ -3413,7 +4124,7 @@ function renderAdminStoreInventory() {
           </div>
         </div>
         <div class="item-foot">
-          <div class="item-price">₹${Number(it.price).toFixed(2)}<span style="font-size:0.75rem;font-weight:600;color:var(--md-on-surface-variant);">/${esc(it.unit || "pcs")}</span></div>
+          <div class="item-price">₹${safeMoney(it.price).toFixed(2)}<span style="font-size:0.75rem;font-weight:600;color:var(--md-on-surface-variant);">/${esc(it.unit || "pcs")}</span></div>
           ${stockBadgeHTML(it)}
         </div>
       </div>`;
@@ -3459,7 +4170,6 @@ function closeAdminStoreInspector() {
   state.admin.selectedUid = null;
   document.getElementById("admin-store-inspector").classList.add("hidden");
   document.getElementById("admin-shops-list-wrap").classList.remove("hidden");
-  updateTopBackButton();
 }
 
 // ---------- EVENT LISTENERS & BOOTSTRAP ----------
@@ -3609,8 +4319,14 @@ function wireEvents() {
     state.invoiceConfig = getDefaultInvoiceConfig("");
     state.items = [];
     state.sales = [];
+    stopBarcodeScanner();
     state.stagedModule = null;
     state.editingSale = null;
+    state.editingRefreshedPrices = false;
+    state.periodSalesCache = {};
+    state.khataSales = [];
+    state.manualDatePicked = false;
+    document.getElementById("backup-nudge-banner")?.classList.add("hidden");
     state.reportMode = "day";
     state.reportDate = getLocalDateISO();
     state.reportMonth = getLocalMonthISO();
@@ -3627,7 +4343,7 @@ function wireEvents() {
       if (el) el.value = "";
     });
     document.getElementById("home-low-stock-chip")?.classList.remove("active");
-    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal", "google-setup-modal"].forEach((id) => {
+    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal", "khata-modal", "scanner-modal", "google-setup-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     state.admin.shops = [];
@@ -3661,7 +4377,7 @@ function wireEvents() {
     await signOut(auth);
   });
 
-  ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal"].forEach((id) => {
+  ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal", "khata-modal"].forEach((id) => {
     const backdrop = document.getElementById(id);
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) backdrop.classList.add("hidden");
@@ -3670,9 +4386,10 @@ function wireEvents() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal"].forEach((id) => {
+    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal", "khata-modal"].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
+    stopBarcodeScanner();
     closeMobileCart();
     closeDisplayPopover();
     closeHelpPopover();
@@ -3688,14 +4405,40 @@ function wireEvents() {
   document.getElementById("report-date-picker").addEventListener("change", (e) => {
     if (e.target.value) {
       state.reportDate = e.target.value;
+      state.manualDatePicked = e.target.value !== getLocalDateISO();
       loadReportData();
     }
   });
   document.getElementById("report-month-picker").addEventListener("change", (e) => {
     if (e.target.value) {
       state.reportMonth = e.target.value;
+      state.manualDatePicked = e.target.value !== getLocalMonthISO();
       loadReportData();
     }
+  });
+  document.getElementById("refresh-report-btn").addEventListener("click", () => loadReportData(true));
+  document.getElementById("open-khata-btn").addEventListener("click", openKhataModal);
+  document.getElementById("kpi-udhaar-row-trigger").addEventListener("click", openKhataModal);
+  document.getElementById("close-khata-modal").addEventListener("click", () => document.getElementById("khata-modal").classList.add("hidden"));
+
+  // Gentle 3-Day CSV Backup Nudge Buttons
+  document.getElementById("nudge-sales-csv-btn").addEventListener("click", () => {
+    const periodLabel = state.reportMode === "month" ? state.reportMonth : state.reportDate;
+    exportRichSalesCSV(getActiveShopName(), state.reportMode, periodLabel, state.periodSummary, state.sales, true);
+  });
+  document.getElementById("nudge-inv-csv-btn").addEventListener("click", () => {
+    document.getElementById("export-inv-csv-btn").click();
+  });
+  document.getElementById("dismiss-backup-nudge-btn").addEventListener("click", () => {
+    safeSetStorage("sarthipos_backup_snooze_until", String(Date.now() + BACKUP_SNOOZE_MS));
+    document.getElementById("backup-nudge-banner").classList.add("hidden");
+  });
+
+  // Settle Modal: Full Due button
+  document.getElementById("settle-full-amt-btn").addEventListener("click", () => {
+    if (!state.settleTargetSale) return;
+    const due = getSaleDueAmount(state.settleTargetSale);
+    document.getElementById("settle-amount-input").value = due.toFixed(2);
   });
   document.getElementById("download-daily-report-pdf-btn").addEventListener("click", (e) => {
     const outCount = state.items.filter((it) => round2(it.stock) <= 0).length;
@@ -3743,10 +4486,36 @@ function wireEvents() {
   document.getElementById("close-settle-modal").addEventListener("click", () => document.getElementById("settle-modal").classList.add("hidden"));
   document.getElementById("cancel-settle-modal").addEventListener("click", () => document.getElementById("settle-modal").classList.add("hidden"));
 
-  // POS filters, Misc Item, Edit Bill & Payment Controls
+  // POS filters, Barcode Scanner (Camera + USB HID Enter), Misc Item, Edit Bill & Payment Controls
   document.getElementById("pos-search").addEventListener("input", (e) => {
     state.posFilter.search = e.target.value;
     renderPosCatalog();
+  });
+  document.getElementById("pos-search").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const val = e.target.value.trim();
+    if (!val) return;
+    const exact = state.items.find((it) => String(it.sku || "").trim().toLowerCase() === val.toLowerCase());
+    if (exact) {
+      e.preventDefault();
+      addToCart(exact.id, 1);
+      e.target.value = "";
+      state.posFilter.search = "";
+      renderPosCatalog();
+      showToast(`${t("toastBarcodeAdded")} ${exact.name}`);
+    }
+  });
+  document.getElementById("pos-scan-barcode-btn").addEventListener("click", () => openBarcodeScanner("pos"));
+  document.getElementById("item-scan-sku-btn").addEventListener("click", () => openBarcodeScanner("item_sku"));
+  document.getElementById("close-scanner-modal").addEventListener("click", stopBarcodeScanner);
+  document.getElementById("cancel-scanner-modal").addEventListener("click", stopBarcodeScanner);
+  document.getElementById("scanner-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) stopBarcodeScanner(); });
+
+  document.getElementById("refresh-edit-prices-btn").addEventListener("click", () => {
+    if (!state.editingSale) return;
+    state.editingRefreshedPrices = true;
+    renderCart();
+    showToast(t("toastPricesRefreshed"));
   });
   document.getElementById("cancel-edit-bill-btn").addEventListener("click", cancelEditingSale);
 
@@ -3891,6 +4660,7 @@ function wireEvents() {
 
       const payload = {
         name: document.getElementById("item-name").value.trim(),
+        sku: document.getElementById("item-sku").value.trim(),
         group: document.getElementById("item-group").value,
         subgroup: document.getElementById("item-subgroup").value,
         price: safeMoney(document.getElementById("item-price").value),
@@ -3981,9 +4751,9 @@ function wireEvents() {
   // CSV Exports
   document.getElementById("export-inv-csv-btn").addEventListener("click", () => {
     const rows = [
-      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "CostPrice", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
+      ["Name", "Barcode_SKU", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "CostPrice", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
       ...state.items.map((i) => [
-        i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.costPrice || 0, i.minPrice || 0,
+        i.name, i.sku ? ` ${i.sku}` : "", i.group, i.subgroup, i.sizeTag || "", i.price, i.costPrice || 0, i.minPrice || 0,
         i.autoDiscountType || "none", i.autoDiscountVal || 0, i.unit, i.stock, i.minStock
       ])
     ];
@@ -4030,6 +4800,10 @@ function wireEvents() {
       const mod = await fetchOnlineModuleByTypeId(chosen);
 
       if (mod) {
+        if (mod.items.length > 0 && !confirm(t("confirmApplyModuleType"))) {
+          btn.disabled = false;
+          return;
+        }
         const metaBatch = writeBatch(db);
         metaBatch.set(
           doc(db, `stores/${uid}/meta/profile`),
@@ -4123,17 +4897,25 @@ function wireEvents() {
   invForm.addEventListener("change", renderLiveInvoicePreview);
   invForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const cfg = readInvoiceForm();
+    if (!cfg.shopName) {
+      showToast(t("toastShopNameRequired"), true);
+      document.getElementById("inv-shop-name").focus();
+      return;
+    }
     const saveBtn = document.getElementById("save-invoice-btn");
     saveBtn.disabled = true;
     try {
       const uid = state.user.uid;
-      const cfg = readInvoiceForm();
-      const batch = writeBatch(db);
-      batch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), cfg, { merge: true });
-      if (cfg.shopName) {
-        batch.set(doc(db, `stores/${uid}/meta/profile`), { shopName: cfg.shopName }, { merge: true });
-        batch.set(doc(db, `stores/${uid}`), { shopName: cfg.shopName, updatedAt: serverTimestamp() }, { merge: true });
+      const payload = { ...cfg };
+      // Prevent regressing server nextInvoiceNo unless user intentionally edited it in Sequential mode
+      if (payload.invoiceNoMode !== "sequential" || payload.nextInvoiceNo === state.loadedNextInvoiceNo) {
+        delete payload.nextInvoiceNo;
       }
+      const batch = writeBatch(db);
+      batch.set(doc(db, `stores/${uid}/meta/invoiceConfig`), payload, { merge: true });
+      batch.set(doc(db, `stores/${uid}/meta/profile`), { shopName: cfg.shopName }, { merge: true });
+      batch.set(doc(db, `stores/${uid}`), { shopName: cfg.shopName, updatedAt: serverTimestamp() }, { merge: true });
       await batch.commit();
       document.getElementById("inv-disc-presets").value = cfg.discountPresets.join(", ");
       showToast(t("toastInvoiceSaved"));
@@ -4267,19 +5049,19 @@ function wireEvents() {
     if (!state.admin.selectedUid) return;
     const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
     const rows = [
-      ["Name", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "CostPrice", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
+      ["Name", "Barcode_SKU", "Group", "Subgroup", "Size/Tag", "ListingPrice_MRP", "CostPrice", "MinSellingPrice", "AutoDiscountType", "AutoDiscountVal", "Unit", "Stock", "MinStock"],
       ...state.admin.items.map((i) => [
-        i.name, i.group, i.subgroup, i.sizeTag || "", i.price, i.costPrice || 0, i.minPrice || 0,
+        i.name, i.sku ? ` ${i.sku}` : "", i.group, i.subgroup, i.sizeTag || "", i.price, i.costPrice || 0, i.minPrice || 0,
         i.autoDiscountType || "none", i.autoDiscountVal || 0, i.unit, i.stock, i.minStock
       ])
     ];
-    downloadCSV(buildStampedFilename(shopName, "Inventory", "csv"), rows);
+    downloadCSV(buildStampedFilename(shopName, "Inventory", "csv"), rows, false);
   });
   document.getElementById("admin-export-sales-csv-btn").addEventListener("click", () => {
     if (!state.admin.selectedUid) return;
     const shopName = state.admin.invoiceConfig?.shopName || state.admin.profile?.shopName || "Store";
     const periodLabel = state.admin.periodMode === "month" ? state.admin.month : state.admin.date;
-    exportRichSalesCSV(shopName, state.admin.periodMode, periodLabel, state.admin.periodSummary, state.admin.sales);
+    exportRichSalesCSV(shopName, state.admin.periodMode, periodLabel, state.admin.periodSummary, state.admin.sales, false);
   });
 
   const handleAdminExportModule = () => {
@@ -4293,6 +5075,7 @@ function wireEvents() {
 
 // ---------- INIT ----------
 initDisplaySettings();
+initHeaderHeightObserver();
 initSupportContactLinks();
 setLang(getLang());
 renderShopPresetPicker();
@@ -4300,6 +5083,20 @@ renderGooglePresetPicker();
 loadOnlineModulesCatalog();
 wireEvents();
 initBackButtonSupport();
+checkDeviceClockSanity();
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    checkMidnightRollover();
+  }
+});
+
+// Register PWA Service Worker (gracefully skipped on file:// or unsupported environments)
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
 
 if (!isFirebaseConfigured()) {
   document.getElementById("config-warning").classList.remove("hidden");

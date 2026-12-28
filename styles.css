@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v10) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v11) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -2697,4 +2697,232 @@ body.sheet-open {
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);
   border-color: var(--md-primary);
+}
+
+
+/* =========================================================
+   v11: DYNAMIC HEADER OFFSET, Z-INDEX FIX, BACKUP & CLOCK BANNERS,
+   UDHAAR KHATA, CAMERA BARCODE SCANNER, THERMAL PRINT & GST TEASER
+   ========================================================= */
+:root {
+  --header-h: 62px;
+}
+
+/* Fix z-index hierarchy: Modals (70) always above Mobile Cart Sheet (65) */
+.modal-backdrop {
+  z-index: 70;
+}
+
+.display-popover-backdrop {
+  z-index: 78;
+}
+
+.display-popover {
+  top: calc(var(--header-h) + 4px);
+  z-index: 82;
+}
+
+.toast {
+  top: calc(var(--header-h) + 10px);
+  z-index: 95;
+}
+
+@media (min-width: 840px) {
+  .toast {
+    top: auto;
+    bottom: 26px;
+  }
+}
+
+/* Sync floating utility bar with actual top-bar height across sm/md/lg font sizes */
+.floating-utility-bar {
+  top: var(--header-h);
+  margin-bottom: 4px;
+  padding: 6px 14px 2px;
+}
+
+/* Gentle 3-Day CSV Backup Nudge Banner */
+.backup-nudge-banner {
+  background: color-mix(in srgb, var(--md-primary-container) 55%, var(--md-surface-card));
+  border: 1.5px solid var(--md-primary);
+  color: var(--md-on-surface);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.backup-nudge-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 210px;
+}
+
+.backup-nudge-left .material-symbols-rounded {
+  color: var(--md-primary);
+  font-size: 22px;
+  margin-top: 2px;
+}
+
+.backup-nudge-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Clickable Udhaar Row inside Payment Split Card */
+.pay-split-row.udhaar-clickable {
+  cursor: pointer;
+  padding: 2px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
+  transition: background 0.16s;
+}
+
+.pay-split-row.udhaar-clickable:hover {
+  background: var(--md-warn-container);
+}
+
+/* Udhaar Khata Modal */
+.khata-summary-bar {
+  background: var(--md-warn-container);
+  color: var(--md-warn);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  font-weight: 800;
+}
+
+.khata-card {
+  background: var(--md-surface-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.khata-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.khata-bill-row {
+  background: var(--md-surface-card);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 12px;
+  padding: 9px 10px;
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Search Box + Scan Barcode Button Row */
+.search-with-scan {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+
+.search-with-scan .search-box {
+  flex: 1;
+}
+
+.scan-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Camera Barcode Scanner Viewport */
+.scanner-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #0b0d14;
+  border-radius: 16px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.scanner-viewport video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.scanner-reticle {
+  position: absolute;
+  inset: 22% 12%;
+  border: 2px solid #22c55e;
+  border-radius: 12px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+/* GST Coming Soon Teaser Card */
+.gst-teaser-box {
+  margin-top: 14px;
+  padding: 13px 14px;
+  border-radius: 16px;
+  border: 1.5px dashed var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary-container) 30%, var(--md-surface-low));
+}
+
+.gst-teaser-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.coming-soon-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  letter-spacing: 0.02em;
+}
+
+/* Partial Payment Amount Input Row inside Settle Modal */
+.settle-amt-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.settle-amt-row input {
+  flex: 1;
+}
+
+/* Thermal Receipt Print Optimization */
+@media print {
+  .invoice-paper.thermal-receipt {
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 2mm !important;
+  }
 }
