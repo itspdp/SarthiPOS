@@ -1,5 +1,5 @@
-// SarthiPOS v11 Service Worker — Network-First App Shell + Cache-First Fonts & PDF Engine
-const CACHE_NAME = "sarthipos-v11-cache";
+// SarthiPOS v12 Service Worker — Network-First App Shell + Cache-First Fonts & PDF Engine
+const CACHE_NAME = "sarthipos-v12-cache";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -16,7 +16,8 @@ const APP_SHELL = [
 const CACHE_FIRST_HOSTS = [
   "cdn.jsdelivr.net",
   "fonts.googleapis.com",
-  "fonts.gstatic.com"
+  "fonts.gstatic.com",
+  "www.gstatic.com"
 ];
 
 self.addEventListener("install", (event) => {

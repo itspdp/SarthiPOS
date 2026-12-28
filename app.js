@@ -41,6 +41,7 @@ import {
   downloadInvoicePDF,
   shareInvoiceWhatsApp,
   sendInvoiceWhatsAppText,
+  openWhatsAppChatUrl,
   normalizeWaPhone,
   downloadDailyReportPDF,
   printInvoice
@@ -152,6 +153,20 @@ function getAvailableUnits(extraUnit = "") {
   return merged;
 }
 
+
+function isOfflineTxError(err) {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    !navigator.onLine ||
+    code === "unavailable" ||
+    code === "failed-precondition" ||
+    msg.includes("offline") ||
+    msg.includes("network") ||
+    msg.includes("unavailable")
+  );
+}
+
 function normalizePayMode(mode) {
   const allowed = ["Cash", "UPI", "Card", "Udhaar"];
   return allowed.includes(mode) ? mode : "Cash";
@@ -258,6 +273,9 @@ const state = {
   cart: {},
   billDiscount: { type: "percent", val: 0, overrideItemDiscounts: true },
   paymentMode: "Cash",
+  posPartialAmount: 0,
+  posPartialMode: "Cash",
+  extraCollectedByDate: {},
   editingSale: null, // Holds full original sale when editing a previous bill
   editingRefreshedPrices: false,
   settleMode: "Cash",
@@ -1020,6 +1038,7 @@ async function attachStoreListenersAndEnter(user) {
       renderGroupsManager();
       renderSettingsPresetPicker();
       renderCart();
+      checkCsvBackupNudge();
     })
   );
 
@@ -1112,10 +1131,14 @@ function saleBelongsToCurrentPeriod(saleDate) {
   return saleDate === state.reportDate;
 }
 
+const PERIOD_CACHE_TTL_MS = 90 * 1000;
+
 function applySaleUpsertInMemory(saleObj) {
   if (!saleObj?.id) return;
   // Update cached periods that match this sale's date
-  for (const [k, list] of Object.entries(state.periodSalesCache)) {
+  for (const [k, entry] of Object.entries(state.periodSalesCache)) {
+    const list = Array.isArray(entry?.sales) ? entry.sales : null;
+    if (!list) continue;
     const [mode, val] = k.split(":");
     const belongs = mode === "month" ? String(saleObj.date || "").startsWith(`${val}-`) : saleObj.date === val;
     if (!belongs) continue;
@@ -1136,7 +1159,9 @@ function applySaleUpsertInMemory(saleObj) {
 }
 
 function applySaleRemoveInMemory(saleId) {
-  for (const list of Object.values(state.periodSalesCache)) {
+  for (const entry of Object.values(state.periodSalesCache)) {
+    const list = Array.isArray(entry?.sales) ? entry.sales : null;
+    if (!list) continue;
     const idx = list.findIndex((x) => x.id === saleId);
     if (idx >= 0) list.splice(idx, 1);
   }
@@ -1152,8 +1177,9 @@ function applySaleRemoveInMemory(saleId) {
 async function loadReportData(forceNetwork = false) {
   if (!state.user) return;
   const cacheKey = getCurrentPeriodCacheKey();
-  if (!forceNetwork && Array.isArray(state.periodSalesCache[cacheKey])) {
-    state.sales = [...state.periodSalesCache[cacheKey]];
+  const cached = state.periodSalesCache[cacheKey];
+  if (!forceNetwork && cached && Array.isArray(cached.sales) && Date.now() - cached.ts < PERIOD_CACHE_TTL_MS) {
+    state.sales = [...cached.sales];
     state.periodSummary = aggregateSalesSummary(state.sales);
     renderKPIs();
     renderSalesLog();
@@ -1166,7 +1192,7 @@ async function loadReportData(forceNetwork = false) {
       state.reportDate,
       state.reportMonth
     );
-    state.periodSalesCache[cacheKey] = [...sales];
+    state.periodSalesCache[cacheKey] = { ts: Date.now(), sales: [...sales] };
     state.sales = sales;
     state.periodSummary = aggregateSalesSummary(sales);
     renderKPIs();
@@ -1225,7 +1251,13 @@ function renderKPIs() {
   document.getElementById("kpi-pay-udhaar").textContent = fmtInr(s.udhaar);
   const colRow = document.getElementById("kpi-khata-collected-row");
   if (colRow) {
-    const colAmt = safeMoney(s.udhaarCollected);
+    const extraCol =
+      state.reportMode === "day"
+        ? safeMoney(state.extraCollectedByDate[state.reportDate] || 0)
+        : Object.entries(state.extraCollectedByDate)
+            .filter(([d]) => d.startsWith(`${state.reportMonth}-`))
+            .reduce((acc, [, v]) => round2(acc + safeMoney(v)), 0);
+    const colAmt = round2(safeMoney(s.udhaarCollected) + extraCol);
     colRow.classList.toggle("hidden", colAmt <= 0.005);
     document.getElementById("kpi-khata-collected").textContent = fmtInr(colAmt);
   }
@@ -1252,6 +1284,81 @@ function renderKPIs() {
   }
 }
 
+function updateChipScrollControls(stripEl) {
+  if (!stripEl) return;
+  const wrap = stripEl.closest(".chip-bar-wrap");
+  if (!wrap) return;
+  const isWrapped = wrap.classList.contains("is-wrapped");
+  const leftBtn = wrap.querySelector('.chip-scroll-btn[data-scroll-dir="-1"]');
+  const rightBtn = wrap.querySelector('.chip-scroll-btn[data-scroll-dir="1"]');
+  const wrapBtn = wrap.querySelector(".chip-wrap-btn");
+
+  const overflows = !isWrapped && stripEl.scrollWidth > stripEl.clientWidth + 4;
+  if (wrapBtn) {
+    // Show wrap toggle whenever strip overflows OR is currently expanded
+    wrapBtn.classList.toggle("hidden", !overflows && !isWrapped);
+    wrapBtn.classList.toggle("active", isWrapped);
+    const ico = wrapBtn.querySelector(".material-symbols-rounded");
+    if (ico) ico.textContent = isWrapped ? "unfold_less" : "unfold_more";
+  }
+
+  if (leftBtn) {
+    leftBtn.classList.toggle("hidden", !overflows || stripEl.scrollLeft <= 2);
+  }
+  if (rightBtn) {
+    const atEnd = stripEl.scrollLeft + stripEl.clientWidth >= stripEl.scrollWidth - 3;
+    rightBtn.classList.toggle("hidden", !overflows || atEnd);
+  }
+}
+
+function refreshAllChipScrollControls() {
+  ["home-group-chips", "home-subgroup-chips", "pos-group-chips", "pos-subgroup-chips"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) updateChipScrollControls(el);
+  });
+}
+
+function initChipBarInteractions() {
+  ["home-group-chips", "home-subgroup-chips", "pos-group-chips", "pos-subgroup-chips"].forEach((id) => {
+    const strip = document.getElementById(id);
+    if (!strip) return;
+    strip.addEventListener("scroll", () => updateChipScrollControls(strip), { passive: true });
+    strip.addEventListener(
+      "wheel",
+      (e) => {
+        const wrap = strip.closest(".chip-bar-wrap");
+        if (wrap?.classList.contains("is-wrapped")) return;
+        if (strip.scrollWidth > strip.clientWidth + 4 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          strip.scrollLeft += e.deltaY;
+        }
+      },
+      { passive: false }
+    );
+  });
+
+  document.querySelectorAll(".chip-scroll-btn[data-scroll-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const strip = document.getElementById(btn.dataset.scrollTarget);
+      if (!strip) return;
+      const dir = Number(btn.dataset.scrollDir || 1);
+      strip.scrollBy({ left: dir * 180, behavior: "smooth" });
+    });
+  });
+
+  document.querySelectorAll(".chip-wrap-btn[data-wrap-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const wrap = document.getElementById(btn.dataset.wrapTarget);
+      if (!wrap) return;
+      wrap.classList.toggle("is-wrapped");
+      const strip = wrap.querySelector(".chip-strip");
+      if (strip) requestAnimationFrame(() => updateChipScrollControls(strip));
+    });
+  });
+
+  window.addEventListener("resize", () => requestAnimationFrame(refreshAllChipScrollControls));
+}
+
 function renderChipBar(groupElId, subElId, filterObj, onChange) {
   const groups = Object.keys(state.taxonomy.groups || {});
   if (filterObj.group && !groups.includes(filterObj.group)) {
@@ -1261,6 +1368,9 @@ function renderChipBar(groupElId, subElId, filterObj, onChange) {
 
   const gEl = document.getElementById(groupElId);
   const sEl = document.getElementById(subElId);
+  const sWrap = sEl?.closest(".chip-bar-wrap");
+  const prevGScroll = gEl.scrollLeft;
+  const prevSScroll = sEl.scrollLeft;
 
   gEl.innerHTML =
     `<button type="button" class="chip ${filterObj.group === "" ? "active" : ""}" data-g="">${esc(t("allGroups"))}</button>` +
@@ -1270,11 +1380,17 @@ function renderChipBar(groupElId, subElId, filterObj, onChange) {
       )
       .join("");
 
+  gEl.scrollLeft = prevGScroll;
+
   gEl.querySelectorAll(".chip").forEach((btn) => {
     btn.addEventListener("click", () => {
       filterObj.group = btn.dataset.g;
       filterObj.subgroup = "";
       renderChipBar(groupElId, subElId, filterObj, onChange);
+      const activeBtn = gEl.querySelector(".chip.active");
+      if (activeBtn && !gEl.closest(".chip-bar-wrap")?.classList.contains("is-wrapped")) {
+        activeBtn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+      }
       onChange();
     });
   });
@@ -1285,6 +1401,7 @@ function renderChipBar(groupElId, subElId, filterObj, onChange) {
   }
 
   if (subs.length > 0) {
+    if (sWrap) sWrap.classList.remove("hidden");
     sEl.classList.remove("hidden");
     sEl.innerHTML =
       `<button type="button" class="chip ${filterObj.subgroup === "" ? "active" : ""}" data-s="">${esc(t("allSubgroups"))}</button>` +
@@ -1294,17 +1411,29 @@ function renderChipBar(groupElId, subElId, filterObj, onChange) {
         )
         .join("");
 
+    sEl.scrollLeft = prevSScroll;
+
     sEl.querySelectorAll(".chip").forEach((btn) => {
       btn.addEventListener("click", () => {
         filterObj.subgroup = btn.dataset.s;
         renderChipBar(groupElId, subElId, filterObj, onChange);
+        const activeSub = sEl.querySelector(".chip.active");
+        if (activeSub && !sWrap?.classList.contains("is-wrapped")) {
+          activeSub.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+        }
         onChange();
       });
     });
   } else {
+    if (sWrap) sWrap.classList.add("hidden");
     sEl.classList.add("hidden");
     sEl.innerHTML = "";
   }
+
+  requestAnimationFrame(() => {
+    updateChipScrollControls(gEl);
+    if (subs.length > 0) updateChipScrollControls(sEl);
+  });
 }
 
 function filterItems(filterObj) {
@@ -1409,7 +1538,7 @@ function renderSalesLog() {
   container.querySelectorAll(".open-sale-inv").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sale = state.sales.find((x) => x.id === btn.dataset.id);
-      if (sale) openInvoiceModal(sale, state.invoiceConfig, false);
+      if (sale) openInvoiceModal(sale, { ...state.invoiceConfig, shopName: getActiveShopName() }, false);
     });
   });
 
@@ -1544,7 +1673,18 @@ async function confirmSettleUdhaar() {
     document.getElementById("settle-modal").classList.add("hidden");
     showToast(isFullClose ? t("toastUdhaarSettled") : t("toastPartialPaymentSaved"));
 
+    if (state.editingSale && state.editingSale.id === saleId) {
+      cancelEditingSale();
+    }
     if (updatedSaleObj) {
+      const todayISO = getLocalDateISO();
+      if (updatedSaleObj.date !== todayISO) {
+        const appliedNow = safeMoney(
+          (updatedSaleObj.partialPayments || []).slice(-1)[0]?.amount || payAmt
+        );
+        state.extraCollectedByDate[todayISO] = round2((state.extraCollectedByDate[todayISO] || 0) + appliedNow);
+        renderKPIs();
+      }
       applySaleUpsertInMemory(updatedSaleObj);
       if (isFullClose) {
         state.khataSales = state.khataSales.filter((x) => x.id !== saleId);
@@ -1566,6 +1706,8 @@ async function confirmSettleUdhaar() {
       showToast(t("toastAlreadyVoided"), true);
       document.getElementById("settle-modal").classList.add("hidden");
       applySaleRemoveInMemory(saleId);
+    } else if (isOfflineTxError(err)) {
+      showToast(t("toastOfflineTxError"), true);
     } else {
       showToast(err.message || t("toastActionError"), true);
     }
@@ -1702,10 +1844,13 @@ function renderKhataModalList() {
           ? `नमस्ते ${cust.name} जी,\n*${shop}* पर आपका कुल बकाया उधार *₹${cust.totalDue.toFixed(2)}* है:\n${billLines}${upi}\nकृपया सुविधा अनुसार भुगतान करें। धन्यवाद!`
           : `Hello ${cust.name},\nGentle reminder from *${shop}*: Your total pending balance is *₹${cust.totalDue.toFixed(2)}*:\n${billLines}${upi}\nThank you!`;
       const phone = normalizeWaPhone(cust.phone);
-      const waUrl = phone
-        ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
-        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-      window.open(waUrl, "_blank", "noopener");
+      if (state.waPref === "ask" && typeof navigator.share === "function") {
+        navigator.share({ title: `${shop} - ${t("udhaar")}`, text: msg }).catch(() => {
+          openWhatsAppChatUrl(phone, msg, "whatsapp");
+        });
+      } else {
+        openWhatsAppChatUrl(phone, msg, state.waPref === "business" ? "business" : "whatsapp");
+      }
     });
   });
 }
@@ -1763,6 +1908,10 @@ function startEditingSale(saleId) {
       sale.billDiscountAmount > 0 ? Boolean(sale.overrideItemDiscounts) : true
   };
   state.paymentMode = normalizePayMode(sale.paymentMode);
+  state.posPartialAmount = 0;
+  state.posPartialMode = "Cash";
+  const partInp = document.getElementById("pos-partial-amt");
+  if (partInp) partInp.value = "";
 
   document.getElementById("pos-cust-name").value = sale.customerName || "";
   document.getElementById("pos-cust-phone").value = sale.customerPhone || "";
@@ -1775,9 +1924,14 @@ function startEditingSale(saleId) {
 
 function cancelEditingSale() {
   state.editingSale = null;
+  state.editingRefreshedPrices = false;
   state.cart = {};
   state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
   state.paymentMode = "Cash";
+  state.posPartialAmount = 0;
+  state.posPartialMode = "Cash";
+  const partInp = document.getElementById("pos-partial-amt");
+  if (partInp) partInp.value = "";
   document.getElementById("pos-cust-name").value = "";
   document.getElementById("pos-cust-phone").value = "";
   syncPosPaymentPills();
@@ -1801,11 +1955,51 @@ function updateEditingBannerUI() {
   }
 }
 
+function updatePosPartialUI(grandTotalVal = null) {
+  const box = document.getElementById("pos-partial-box");
+  if (!box) return;
+  const isUdhaar = state.paymentMode === "Udhaar";
+  box.classList.toggle("hidden", !isUdhaar);
+  if (!isUdhaar) return;
+
+  const hasPriorPartials = Boolean(
+    state.editingSale && Array.isArray(state.editingSale.partialPayments) && state.editingSale.partialPayments.length > 0
+  );
+  document.getElementById("pos-partial-edit-note").classList.toggle("hidden", !hasPriorPartials);
+  document.getElementById("pos-partial-fields").classList.toggle("hidden", hasPriorPartials);
+  if (hasPriorPartials) return;
+
+  const total = grandTotalVal !== null ? safeMoney(grandTotalVal) : computeCartBreakdown().grandTotal;
+  const adv = safeMoney(state.posPartialAmount);
+  const modeWrap = document.getElementById("pos-partial-mode-wrap");
+  modeWrap.classList.toggle("hidden", adv <= 0.005);
+
+  document.querySelectorAll(".partial-mode-pill").forEach((b) => {
+    b.classList.toggle("active", b.dataset.partialMode === state.posPartialMode);
+  });
+
+  const dueLine = document.getElementById("pos-partial-due-line");
+  const dueLbl = document.getElementById("pos-partial-due-label");
+  const dueVal = document.getElementById("pos-partial-due-val");
+  const remDue = round2(Math.max(0, total - adv));
+
+  if (total > 0 && adv >= total - 0.005) {
+    dueLine.classList.add("is-paid");
+    dueLbl.textContent = t("posPartialFullNotice");
+    dueVal.textContent = "₹0.00";
+  } else {
+    dueLine.classList.remove("is-paid");
+    dueLbl.textContent = t("posBalanceDueLabel");
+    dueVal.textContent = `₹${remDue.toFixed(2)}`;
+  }
+}
+
 function syncPosPaymentPills() {
   document.querySelectorAll(".pay-pill[data-pay]").forEach((x) => {
     x.classList.toggle("active", x.dataset.pay === state.paymentMode);
   });
   document.getElementById("pos-udhaar-note").classList.toggle("hidden", state.paymentMode !== "Udhaar");
+  updatePosPartialUI();
 }
 
 // ---------- RENDER: POS & SMART CART ----------
@@ -2135,6 +2329,7 @@ function renderCart() {
   document.getElementById("pos-marked-total").textContent = `₹${calc.markedSubtotal.toFixed(2)}`;
   document.getElementById("pos-total-discount").textContent = `−₹${calc.totalDiscount.toFixed(2)}`;
   document.getElementById("pos-grand-total").textContent = `₹${calc.grandTotal.toFixed(2)}`;
+  updatePosPartialUI(calc.grandTotal);
   document.getElementById("complete-sale-btn").disabled = calc.lines.length === 0;
 
   const dblBanner = document.getElementById("pos-double-disc-banner");
@@ -2170,6 +2365,19 @@ async function completeSale() {
   const calc = computeCartBreakdown();
   if (!calc.lines.length || !state.user) return;
 
+  let mode = normalizePayMode(state.paymentMode);
+  const editingHasPriorPartials = Boolean(
+    state.editingSale && Array.isArray(state.editingSale.partialPayments) && state.editingSale.partialPayments.length > 0
+  );
+  const rawAdvance = mode === "Udhaar" && !editingHasPriorPartials ? safeMoney(state.posPartialAmount) : 0;
+  const advanceMode = ["Cash", "UPI", "Card"].includes(state.posPartialMode) ? state.posPartialMode : "Cash";
+
+  if (rawAdvance > round2(calc.grandTotal + 0.005)) {
+    showToast(t("toastPartialExceedsTotal"), true);
+    document.getElementById("pos-partial-amt")?.focus();
+    return;
+  }
+
   const warnings = [];
   if (calc.doubleDiscountCount > 0) warnings.push(t("confirmDoubleDiscSale"));
   if (calc.belowMinCount > 0) warnings.push(t("confirmBelowMinSale"));
@@ -2182,7 +2390,15 @@ async function completeSale() {
 
   try {
     const uid = state.user.uid;
-    const mode = normalizePayMode(state.paymentMode);
+    const today = getLocalDateISO();
+    const now = new Date();
+
+    // If customer paid full total inside Udhaar advance box, record cleanly as full paid in advanceMode
+    let effectiveAdvance = rawAdvance;
+    if (mode === "Udhaar" && effectiveAdvance >= calc.grandTotal - 0.005 && calc.grandTotal > 0) {
+      mode = advanceMode;
+      effectiveAdvance = 0;
+    }
     const modeKey = mode.toLowerCase();
 
     const cappedBillDiscountVal =
@@ -2219,7 +2435,7 @@ async function completeSale() {
     let finalSaleObj = null;
 
     if (state.editingSale) {
-      // --- UPDATE EXISTING BILL (ATOMIC STOCK & REPORT DELTA + CLEAN UDHAAR FLAGS) ---
+      // --- UPDATE EXISTING BILL (PRESERVES PARTIAL PAYMENTS EVEN IF TOTAL DROPS OR MULTI-MODE SETTLED!) ---
       const oldSale = state.editingSale;
       const oldMode = normalizePayMode(oldSale.paymentMode);
       const oldTotal = safeMoney(oldSale.total);
@@ -2227,7 +2443,6 @@ async function completeSale() {
       const oldUnits = round2((oldSale.items || []).reduce((acc, x) => acc + round2(x.qty), 0));
       const oldProfit = round2(oldSale.totalProfit || 0);
 
-      // Compute old payment split (handles partial payments too)
       const oldSplit = { cash: 0, upi: 0, card: 0, udhaar: 0 };
       const oldPartials = Array.isArray(oldSale.partialPayments) ? oldSale.partialPayments : [];
       if (oldPartials.length > 0) {
@@ -2243,6 +2458,7 @@ async function completeSale() {
       }
 
       const newSplit = { cash: 0, upi: 0, card: 0, udhaar: 0 };
+      let finalMode = mode;
       let nextPartials = [];
       let nextPaid = mode === "Udhaar" ? 0 : calc.grandTotal;
       let nextDue = mode === "Udhaar" ? calc.grandTotal : 0;
@@ -2251,23 +2467,65 @@ async function completeSale() {
       let nextSettledDate = oldSale.settledDate || "";
 
       if (mode === "Udhaar") {
-        // Preserve existing partial payments if staying Udhaar
         const keptPaid = round2(oldPartials.reduce((a, p) => a + safeMoney(p.amount), 0));
-        if (keptPaid > 0 && keptPaid < calc.grandTotal) {
-          nextPartials = oldPartials;
-          nextPaid = keptPaid;
-          nextDue = round2(calc.grandTotal - keptPaid);
-          for (const pp of nextPartials) {
-            const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
-            newSplit[mk] = round2(newSplit[mk] + safeMoney(pp.amount));
+        if (keptPaid > 0.005) {
+          if (calc.grandTotal <= keptPaid + 0.005) {
+            // New total <= already-paid installments -> trim partials to grandTotal and auto-close cleanly!
+            let remainingToAllocate = calc.grandTotal;
+            for (const pp of oldPartials) {
+              if (remainingToAllocate <= 0.005) break;
+              const take = round2(Math.min(remainingToAllocate, safeMoney(pp.amount)));
+              if (take > 0.005) {
+                nextPartials.push({ ...pp, amount: take });
+                const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
+                newSplit[mk] = round2(newSplit[mk] + take);
+                remainingToAllocate = round2(remainingToAllocate - take);
+              }
+            }
+            const lastMode = nextPartials.length ? nextPartials[nextPartials.length - 1].mode : "Cash";
+            finalMode = ["Cash", "UPI", "Card"].includes(lastMode) ? lastMode : "Cash";
+            nextPaid = calc.grandTotal;
+            nextDue = 0;
+            nextUdhaarSettled = true;
+            nextSettledVia = finalMode;
+            nextSettledDate = today;
+          } else {
+            nextPartials = oldPartials;
+            nextPaid = keptPaid;
+            nextDue = round2(calc.grandTotal - keptPaid);
+            for (const pp of nextPartials) {
+              const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
+              newSplit[mk] = round2(newSplit[mk] + safeMoney(pp.amount));
+            }
+            newSplit.udhaar = nextDue;
+            nextUdhaarSettled = false;
+            nextSettledVia = "";
+            nextSettledDate = "";
           }
+        } else if (effectiveAdvance > 0.005) {
+          nextPartials = [{ amount: effectiveAdvance, mode: advanceMode, date: oldSale.date || today, atMs: now.getTime() }];
+          nextPaid = effectiveAdvance;
+          nextDue = round2(calc.grandTotal - effectiveAdvance);
+          newSplit[advanceMode.toLowerCase()] = effectiveAdvance;
           newSplit.udhaar = nextDue;
+          nextUdhaarSettled = false;
+          nextSettledVia = "";
+          nextSettledDate = "";
         } else {
           newSplit.udhaar = calc.grandTotal;
+          nextUdhaarSettled = false;
+          nextSettledVia = "";
+          nextSettledDate = "";
         }
-        nextUdhaarSettled = false;
-        nextSettledVia = "";
-        nextSettledDate = "";
+      } else if (oldSale.udhaarSettled && oldPartials.length > 1 && round2(calc.grandTotal) === round2(oldTotal) && mode === oldMode) {
+        // Preserve multi-mode settlement split when editing non-financial fields (e.g. customer name/phone)
+        nextPartials = oldPartials;
+        nextPaid = calc.grandTotal;
+        nextDue = 0;
+        for (const pp of nextPartials) {
+          const mk = ["cash", "upi", "card"].includes(String(pp.mode || "").toLowerCase()) ? String(pp.mode).toLowerCase() : "cash";
+          newSplit[mk] = round2(newSplit[mk] + safeMoney(pp.amount));
+        }
       } else {
         newSplit[modeKey] = calc.grandTotal;
         if (oldSale.udhaarSettled) {
@@ -2293,7 +2551,7 @@ async function completeSale() {
         total: calc.grandTotal,
         totalCost: calc.totalCost,
         totalProfit: calc.totalProfit,
-        paymentMode: mode,
+        paymentMode: finalMode,
         paidAmount: nextPaid,
         dueAmount: nextDue,
         partialPayments: nextPartials,
@@ -2307,7 +2565,6 @@ async function completeSale() {
       const batch = writeBatch(db);
       batch.set(doc(db, `stores/${uid}/sales/${oldSale.id}`), updatedPayload, { merge: true });
 
-      // Compute exact inventory stock deltas (oldQty - newQty)
       const oldQtyMap = {};
       for (const l of oldSale.items || []) {
         if (l.isMisc || String(l.id || "").startsWith("misc_")) continue;
@@ -2349,11 +2606,16 @@ async function completeSale() {
       updateEditingBannerUI();
       showToast(t("toastBillUpdated"));
     } else {
-      // --- NEW BILL (ATOMIC TRANSACTION FOR SEQUENTIAL MODE TO PREVENT DUPLICATE NUMBERS) ---
-      const today = getLocalDateISO();
-      const now = new Date();
+      // --- NEW BILL (SUPPORTS PARTIAL ADVANCE PAYMENT ON UDHAAR!) ---
       const saleRef = doc(collection(db, `stores/${uid}/sales`));
       const isSeq = state.invoiceConfig.invoiceNoMode === "sequential";
+
+      const isPartialNew = mode === "Udhaar" && effectiveAdvance > 0.005;
+      const initPaid = isPartialNew ? effectiveAdvance : (mode === "Udhaar" ? 0 : calc.grandTotal);
+      const initDue = isPartialNew ? round2(calc.grandTotal - effectiveAdvance) : (mode === "Udhaar" ? calc.grandTotal : 0);
+      const initPartials = isPartialNew
+        ? [{ amount: effectiveAdvance, mode: advanceMode, date: today, atMs: now.getTime() }]
+        : [];
 
       const basePayload = {
         date: today,
@@ -2374,43 +2636,55 @@ async function completeSale() {
         totalCost: calc.totalCost,
         totalProfit: calc.totalProfit,
         paymentMode: mode,
-        paidAmount: mode === "Udhaar" ? 0 : calc.grandTotal,
-        dueAmount: mode === "Udhaar" ? calc.grandTotal : 0,
-        partialPayments: []
+        paidAmount: initPaid,
+        dueAmount: initDue,
+        partialPayments: initPartials
       };
+
+      const dailyReportInc = {
+        date: today,
+        revenue: increment(calc.grandTotal),
+        orders: increment(1),
+        unitsSold: increment(unitsCount),
+        totalDiscount: increment(calc.totalDiscount),
+        profit: increment(calc.totalProfit)
+      };
+      if (isPartialNew) {
+        dailyReportInc[advanceMode.toLowerCase()] = increment(effectiveAdvance);
+        dailyReportInc.udhaar = increment(initDue);
+      } else {
+        dailyReportInc[modeKey] = increment(calc.grandTotal);
+      }
 
       if (isSeq) {
         const invCfgRef = doc(db, `stores/${uid}/meta/invoiceConfig`);
         let allocatedNo = "";
-        await runTransaction(db, async (tx) => {
-          const cfgSnap = await tx.get(invCfgRef);
-          const serverCfg = cfgSnap.exists() ? { ...cfgWithRealName, ...cfgSnap.data(), shopName: cfgWithRealName.shopName } : cfgWithRealName;
-          const serverNext = Math.max(1, Math.floor(Number(serverCfg.nextInvoiceNo || 1001)));
-          allocatedNo = generateSmartInvoiceNo({ ...serverCfg, nextInvoiceNo: serverNext }, now);
+        try {
+          await runTransaction(db, async (tx) => {
+            const cfgSnap = await tx.get(invCfgRef);
+            const serverCfg = cfgSnap.exists() ? { ...cfgWithRealName, ...cfgSnap.data(), shopName: cfgWithRealName.shopName } : cfgWithRealName;
+            const serverNext = Math.max(1, Math.floor(Number(serverCfg.nextInvoiceNo || 1001)));
+            allocatedNo = generateSmartInvoiceNo({ ...serverCfg, nextInvoiceNo: serverNext }, now);
 
-          tx.set(saleRef, { invoiceNo: allocatedNo, ...basePayload });
-          for (const line of saleItems) {
-            if (line.isMisc) continue;
-            tx.update(doc(db, `stores/${uid}/items/${line.id}`), {
-              stock: increment(-line.qty),
-              updatedAt: serverTimestamp()
-            });
+            tx.set(saleRef, { invoiceNo: allocatedNo, ...basePayload });
+            for (const line of saleItems) {
+              if (line.isMisc) continue;
+              tx.update(doc(db, `stores/${uid}/items/${line.id}`), {
+                stock: increment(-line.qty),
+                updatedAt: serverTimestamp()
+              });
+            }
+            tx.set(doc(db, `stores/${uid}/dailyReports/${today}`), dailyReportInc, { merge: true });
+            tx.set(invCfgRef, { nextInvoiceNo: serverNext + 1 }, { merge: true });
+          });
+        } catch (txErr) {
+          if (isOfflineTxError(txErr)) {
+            showToast(t("toastSeqOfflineError"), true);
+            btn.disabled = Object.keys(state.cart).length === 0;
+            return;
           }
-          tx.set(
-            doc(db, `stores/${uid}/dailyReports/${today}`),
-            {
-              date: today,
-              revenue: increment(calc.grandTotal),
-              orders: increment(1),
-              [modeKey]: increment(calc.grandTotal),
-              unitsSold: increment(unitsCount),
-              totalDiscount: increment(calc.totalDiscount),
-              profit: increment(calc.totalProfit)
-            },
-            { merge: true }
-          );
-          tx.set(invCfgRef, { nextInvoiceNo: serverNext + 1 }, { merge: true });
-        });
+          throw txErr;
+        }
         finalSaleObj = { id: saleRef.id, invoiceNo: allocatedNo, ...basePayload };
       } else {
         const invoiceNo = generateSmartInvoiceNo(cfgWithRealName, now);
@@ -2425,19 +2699,7 @@ async function completeSale() {
             updatedAt: serverTimestamp()
           });
         }
-        batch.set(
-          doc(db, `stores/${uid}/dailyReports/${today}`),
-          {
-            date: today,
-            revenue: increment(calc.grandTotal),
-            orders: increment(1),
-            [modeKey]: increment(calc.grandTotal),
-            unitsSold: increment(unitsCount),
-            totalDiscount: increment(calc.totalDiscount),
-            profit: increment(calc.totalProfit)
-          },
-          { merge: true }
-        );
+        batch.set(doc(db, `stores/${uid}/dailyReports/${today}`), dailyReportInc, { merge: true });
         await batch.commit();
         finalSaleObj = { id: saleRef.id, ...salePayload };
       }
@@ -2448,6 +2710,10 @@ async function completeSale() {
     state.cart = {};
     state.billDiscount = { type: "percent", val: 0, overrideItemDiscounts: true };
     state.paymentMode = "Cash";
+    state.posPartialAmount = 0;
+    state.posPartialMode = "Cash";
+    const partInp = document.getElementById("pos-partial-amt");
+    if (partInp) partInp.value = "";
     document.getElementById("pos-cust-name").value = "";
     document.getElementById("pos-cust-phone").value = "";
     syncPosPaymentPills();
@@ -2477,13 +2743,11 @@ async function voidSale(saleId, btnEl) {
     const uid = state.user.uid;
     const saleRef = doc(db, `stores/${uid}/sales/${saleId}`);
 
-    // Atomic transaction prevents double-void & double stock restoration across devices!
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(saleRef);
       if (!snap.exists()) throw new Error("ALREADY_VOIDED");
       const sale = snap.data();
 
-      // Pre-read all non-misc item docs first (Firestore requires all reads before writes)
       const stockToRestore = {};
       let unitsCount = 0;
       for (const line of sale.items || []) {
@@ -2500,7 +2764,6 @@ async function voidSale(saleId, btnEl) {
         if (iSnap.exists()) existingItemRefs.push({ ref: iRef, qty });
       }
 
-      // Now execute all writes atomically
       tx.delete(saleRef);
       for (const { ref, qty } of existingItemRefs) {
         tx.update(ref, { stock: increment(qty), updatedAt: serverTimestamp() });
@@ -2540,14 +2803,21 @@ async function voidSale(saleId, btnEl) {
       tx.set(doc(db, `stores/${uid}/dailyReports/${sale.date}`), reportDelta, { merge: true });
     });
 
+    if (state.editingSale && state.editingSale.id === saleId) {
+      cancelEditingSale();
+    }
     showToast(t("toastSaleVoided"));
     applySaleRemoveInMemory(saleId);
     state.khataSales = state.khataSales.filter((x) => x.id !== saleId);
   } catch (err) {
     console.error("Void sale failed:", err);
     if (err?.message === "ALREADY_VOIDED") {
+      if (state.editingSale && state.editingSale.id === saleId) cancelEditingSale();
       showToast(t("toastAlreadyVoided"));
       applySaleRemoveInMemory(saleId);
+    } else if (isOfflineTxError(err)) {
+      showToast(t("toastOfflineTxError"), true);
+      if (btnEl) btnEl.disabled = false;
     } else {
       showToast(err.message || t("toastActionError"), true);
       if (btnEl) btnEl.disabled = false;
@@ -2585,6 +2855,7 @@ function renderManageItems() {
             ${it.group ? `<span class="mini-tag">${esc(it.group)}</span>` : ""}
             ${it.subgroup ? `<span class="mini-tag">${esc(it.subgroup)}</span>` : ""}
             ${it.sizeTag ? `<span class="mini-tag">${esc(it.sizeTag)}</span>` : ""}
+            ${it.sku ? `<span class="mini-tag sku-tag">#${esc(it.sku)}</span>` : ""}
             ${costPrice > 0 ? `<span class="mini-tag">${esc(t("costPriceBadge"))} ₹${costPrice}</span>` : ""}
             ${minPrice > 0 ? `<span class="mini-tag min-tag">${esc(t("minPriceBadge"))} ₹${minPrice}</span>` : ""}
             ${discTag ? `<span class="mini-tag disc-tag">${esc(discTag)}</span>` : ""}
@@ -2938,6 +3209,7 @@ function validateShopModule(obj) {
           if (sub && !cleanGroups[grp].includes(sub)) cleanGroups[grp].push(sub);
           return {
             name: String(it.name).trim(),
+            sku: String(it.sku || "").trim(),
             group: grp,
             subgroup: sub,
             price: safeMoney(it.price),
@@ -3081,6 +3353,7 @@ function exportStoreModuleJSON(shopName, profile, taxonomy, items) {
     groups: taxonomy?.groups && Object.keys(taxonomy.groups).length ? taxonomy.groups : { General: ["Regular Items"] },
     items: (items || []).map((it) => ({
       name: it.name,
+      sku: String(it.sku || "").trim(),
       group: it.group,
       subgroup: it.subgroup || "",
       price: safeMoney(it.price),
@@ -3615,11 +3888,16 @@ function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr
       "S.No", "Invoice No", "Date", "Date & Time", "Customer Name", "WhatsApp No",
       "Payment Mode", "Payment Status", "Item Lines", "Total Units",
       "Gross MRP (Rs)", "Item Discount (Rs)", "Bill Discount (Rs)", "Total Discount (Rs)",
-      "Net Payable (Rs)", "Est. Profit (Rs)", "Edited", "Items Detail"
+      "Net Payable (Rs)", "Paid Amount (Rs)", "Balance Due (Rs)", "Est. Profit (Rs)", "Edited", "Items Detail"
     ],
     ...salesArr.map((bill, idx) => {
       const mode = normalizePayMode(bill.paymentMode);
-      const status = mode === "Udhaar" ? "UDHAAR DUE" : (bill.udhaarSettled ? `Paid (Settled via ${bill.settledVia || mode})` : "Paid");
+      const paidAmt = getSalePaidAmount(bill);
+      const dueAmt = getSaleDueAmount(bill);
+      const status =
+        mode === "Udhaar"
+          ? (paidAmt > 0.005 ? t("partialUdhaarStatus") : "UDHAAR DUE")
+          : (bill.udhaarSettled ? `Paid (Settled via ${bill.settledVia || mode})` : "Paid");
       const units = round2((bill.items || []).reduce((acc, x) => acc + round2(x.qty), 0));
       return [
         idx + 1,
@@ -3637,6 +3915,8 @@ function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr
         safeMoney(bill.billDiscountAmount || 0),
         safeMoney(bill.totalDiscount || 0),
         safeMoney(bill.total),
+        paidAmt,
+        dueAmt,
         safeMoney(bill.totalCost) > 0 ? round2(bill.totalProfit || 0) : "",
         bill.isEdited ? "Yes" : "No",
         (bill.items || []).map((x) => `${x.name} (${x.qty} ${x.unit || "pcs"} @ Rs.${x.mrp ?? x.price})`).join(" | ")
@@ -3656,7 +3936,7 @@ function exportRichSalesCSV(shopName, periodMode, periodLabel, summary, salesArr
 }
 
 // ---------- NAVIGATION, FULL BACK BUTTON & DOUBLE-BACK-TO-EXIT ----------
-const BACK_MODAL_IDS = ["scanner-modal", "danger-confirm-modal", "delete-group-modal", "khata-modal", "help-modal", "invoice-modal", "settle-modal", "restock-modal", "misc-modal", "item-modal"];
+const BACK_MODAL_IDS = ["scanner-modal", "settle-modal", "invoice-modal", "danger-confirm-modal", "delete-group-modal", "khata-modal", "help-modal", "restock-modal", "misc-modal", "item-modal"];
 
 function switchView(viewName, fromBack = false) {
   if (viewName === "admin" && !isSuperAdminUser(state.user)) return;
@@ -3672,6 +3952,9 @@ function switchView(viewName, fromBack = false) {
   document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
   document.getElementById(`view-${viewName}`).classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
+  if (viewName === "home" || viewName === "pos") {
+    requestAnimationFrame(refreshAllChipScrollControls);
+  }
   if (viewName === "settings") {
     renderSettingsPresetPicker();
     renderLiveInvoicePreview();
@@ -4325,6 +4608,11 @@ function wireEvents() {
     state.editingRefreshedPrices = false;
     state.periodSalesCache = {};
     state.khataSales = [];
+    state.extraCollectedByDate = {};
+    state.posPartialAmount = 0;
+    state.posPartialMode = "Cash";
+    const pInp = document.getElementById("pos-partial-amt");
+    if (pInp) pInp.value = "";
     state.manualDatePicked = false;
     document.getElementById("backup-nudge-banner")?.classList.add("hidden");
     state.reportMode = "day";
@@ -4386,13 +4674,23 @@ function wireEvents() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    ["item-modal", "misc-modal", "restock-modal", "settle-modal", "invoice-modal", "help-modal", "delete-group-modal", "danger-confirm-modal", "khata-modal"].forEach((id) => {
-      document.getElementById(id)?.classList.add("hidden");
-    });
-    stopBarcodeScanner();
-    closeMobileCart();
-    closeDisplayPopover();
-    closeHelpPopover();
+    // Close ONLY the topmost open popover, modal, or mobile cart sheet
+    const helpPop = document.getElementById("help-popover");
+    if (helpPop && !helpPop.classList.contains("hidden")) { closeHelpPopover(); return; }
+    const dispPop = document.getElementById("display-popover");
+    if (dispPop && !dispPop.classList.contains("hidden")) { closeDisplayPopover(); return; }
+    for (const id of BACK_MODAL_IDS) {
+      const el = document.getElementById(id);
+      if (el && !el.classList.contains("hidden")) {
+        if (id === "scanner-modal") stopBarcodeScanner();
+        else el.classList.add("hidden");
+        return;
+      }
+    }
+    const cartPanel = document.getElementById("pos-cart-panel");
+    if (cartPanel && cartPanel.classList.contains("mobile-sheet-open")) {
+      closeMobileCart();
+    }
   });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -4581,6 +4879,16 @@ function wireEvents() {
       syncPosPaymentPills();
     });
   });
+  document.getElementById("pos-partial-amt").addEventListener("input", (e) => {
+    state.posPartialAmount = safeMoney(e.target.value);
+    updatePosPartialUI();
+  });
+  document.querySelectorAll(".partial-mode-pill[data-partial-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.posPartialMode = ["Cash", "UPI", "Card"].includes(btn.dataset.partialMode) ? btn.dataset.partialMode : "Cash";
+      updatePosPartialUI();
+    });
+  });
   document.getElementById("complete-sale-btn").addEventListener("click", completeSale);
   document.getElementById("mobile-cart-fab").addEventListener("click", openMobileCart);
   document.getElementById("close-mobile-cart-btn").addEventListener("click", closeMobileCart);
@@ -4682,7 +4990,8 @@ function wireEvents() {
         await addDoc(col, payload);
       }
       document.getElementById("item-modal").classList.add("hidden");
-      showToast(t("toastItemSaved"));
+      const dupSku = payload.sku && state.items.some((x) => x.id !== editId && String(x.sku || "").trim().toLowerCase() === payload.sku.toLowerCase());
+      showToast(dupSku ? `${t("toastItemSaved")} ${t("toastDuplicateSkuWarn")}` : t("toastItemSaved"));
     } catch (err) {
       showToast(err.message || t("toastActionError"), true);
     } finally {
@@ -4966,13 +5275,30 @@ function wireEvents() {
       state.waPref
     );
   });
-  document.getElementById("modal-download-pdf-btn").addEventListener("click", (e) => {
-    if (state.activeInvoiceSale) {
-      downloadInvoicePDF(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig, showToast, e.currentTarget);
+  document.getElementById("modal-download-pdf-btn").addEventListener("click", async (e) => {
+    if (!state.activeInvoiceSale) return;
+    const btn = e.currentTarget;
+    const phone = document.getElementById("modal-wa-phone").value.trim();
+    if (phone) {
+      await maybePersistModalWaPhone(phone);
+      document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(
+        state.activeInvoiceSale,
+        state.activeInvoiceConfig || state.invoiceConfig
+      );
     }
+    downloadInvoicePDF(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig, showToast, btn);
   });
-  document.getElementById("modal-print-btn").addEventListener("click", () => {
-    if (state.activeInvoiceSale) printInvoice(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig);
+  document.getElementById("modal-print-btn").addEventListener("click", async () => {
+    if (!state.activeInvoiceSale) return;
+    const phone = document.getElementById("modal-wa-phone").value.trim();
+    if (phone) {
+      await maybePersistModalWaPhone(phone);
+      document.getElementById("invoice-modal-preview").innerHTML = buildInvoiceHTML(
+        state.activeInvoiceSale,
+        state.activeInvoiceConfig || state.invoiceConfig
+      );
+    }
+    printInvoice(state.activeInvoiceSale, state.activeInvoiceConfig || state.invoiceConfig);
   });
 
   // Superadmin Portal Events
@@ -5082,6 +5408,7 @@ renderShopPresetPicker();
 renderGooglePresetPicker();
 loadOnlineModulesCatalog();
 wireEvents();
+initChipBarInteractions();
 initBackButtonSupport();
 checkDeviceClockSanity();
 

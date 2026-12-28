@@ -182,27 +182,31 @@
               <button type="button" class="help-btn" data-help="home" aria-label="Help">?</button>
             </div>
             <div class="report-controls">
-              <div class="period-toggle">
-                <button type="button" class="period-btn active" id="period-day-btn" data-i18n="reportDayMode">Day</button>
-                <button type="button" class="period-btn" id="period-month-btn" data-i18n="reportMonthMode">Month</button>
+              <div class="report-controls-row">
+                <div class="period-toggle">
+                  <button type="button" class="period-btn active" id="period-day-btn" data-i18n="reportDayMode">Day</button>
+                  <button type="button" class="period-btn" id="period-month-btn" data-i18n="reportMonthMode">Month</button>
+                </div>
+                <input type="date" id="report-date-picker" style="width:auto;" />
+                <input type="month" id="report-month-picker" class="hidden" style="width:auto;" />
+                <button type="button" class="btn btn-outline btn-sm" id="refresh-report-btn" title="Refresh">
+                  <span class="material-symbols-rounded" style="font-size:18px;">refresh</span>
+                </button>
               </div>
-              <input type="date" id="report-date-picker" style="width:auto;" />
-              <input type="month" id="report-month-picker" class="hidden" style="width:auto;" />
-              <button type="button" class="btn btn-outline btn-sm" id="refresh-report-btn" title="Refresh">
-                <span class="material-symbols-rounded" style="font-size:18px;">refresh</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="open-khata-btn">
-                <span class="material-symbols-rounded" style="font-size:18px;">menu_book</span>
-                <span data-i18n="khataBtn">Udhaar Khata</span>
-              </button>
-              <button type="button" class="btn btn-tonal btn-sm" id="download-daily-report-pdf-btn">
-                <span class="material-symbols-rounded" style="font-size:18px;">picture_as_pdf</span>
-                <span data-i18n="downloadReportPdf">Report PDF</span>
-              </button>
-              <button type="button" class="btn btn-outline btn-sm" id="home-export-sales-csv-btn">
-                <span class="material-symbols-rounded" style="font-size:18px;">table_view</span>
-                <span data-i18n="exportSalesCsvShort">Sales CSV</span>
-              </button>
+              <div class="report-controls-row">
+                <button type="button" class="btn btn-tonal btn-sm" id="open-khata-btn">
+                  <span class="material-symbols-rounded" style="font-size:18px;">menu_book</span>
+                  <span data-i18n="khataBtn">Udhaar Khata</span>
+                </button>
+                <button type="button" class="btn btn-tonal btn-sm" id="download-daily-report-pdf-btn">
+                  <span class="material-symbols-rounded" style="font-size:18px;">picture_as_pdf</span>
+                  <span data-i18n="downloadReportPdf">Report PDF</span>
+                </button>
+                <button type="button" class="btn btn-outline btn-sm" id="home-export-sales-csv-btn">
+                  <span class="material-symbols-rounded" style="font-size:18px;">table_view</span>
+                  <span data-i18n="exportSalesCsvShort">Sales CSV</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -254,8 +258,18 @@
               <input type="text" id="home-search" data-i18n-placeholder="searchItemsPlaceholder" placeholder="Search item name..." />
             </div>
           </div>
-          <div class="chip-strip" id="home-group-chips"></div>
-          <div class="chip-strip hidden" id="home-subgroup-chips"></div>
+          <div class="chip-bar-wrap" id="home-group-wrap">
+            <button type="button" class="chip-scroll-btn hidden" data-scroll-target="home-group-chips" data-scroll-dir="-1" aria-label="Scroll left"><span class="material-symbols-rounded">chevron_left</span></button>
+            <div class="chip-strip" id="home-group-chips"></div>
+            <button type="button" class="chip-scroll-btn hidden" data-scroll-target="home-group-chips" data-scroll-dir="1" aria-label="Scroll right"><span class="material-symbols-rounded">chevron_right</span></button>
+            <button type="button" class="chip-wrap-btn hidden" data-wrap-target="home-group-wrap" data-i18n-title="wrapChipsTitle" title="Show all groups / Single row" aria-label="Toggle wrap"><span class="material-symbols-rounded">unfold_more</span></button>
+          </div>
+          <div class="chip-bar-wrap hidden" id="home-subgroup-wrap">
+            <button type="button" class="chip-scroll-btn hidden" data-scroll-target="home-subgroup-chips" data-scroll-dir="-1" aria-label="Scroll left"><span class="material-symbols-rounded">chevron_left</span></button>
+            <div class="chip-strip" id="home-subgroup-chips"></div>
+            <button type="button" class="chip-scroll-btn hidden" data-scroll-target="home-subgroup-chips" data-scroll-dir="1" aria-label="Scroll right"><span class="material-symbols-rounded">chevron_right</span></button>
+            <button type="button" class="chip-wrap-btn hidden" data-wrap-target="home-subgroup-wrap" data-i18n-title="wrapChipsTitle" title="Show all groups / Single row" aria-label="Toggle wrap"><span class="material-symbols-rounded">unfold_more</span></button>
+          </div>
           <div class="items-grid" id="home-inventory-grid"></div>
 
           <div class="panel-card">
@@ -303,8 +317,18 @@
                   </button>
                 </div>
               </div>
-              <div class="chip-strip" id="pos-group-chips"></div>
-              <div class="chip-strip hidden" id="pos-subgroup-chips"></div>
+              <div class="chip-bar-wrap" id="pos-group-wrap">
+                <button type="button" class="chip-scroll-btn hidden" data-scroll-target="pos-group-chips" data-scroll-dir="-1" aria-label="Scroll left"><span class="material-symbols-rounded">chevron_left</span></button>
+                <div class="chip-strip" id="pos-group-chips"></div>
+                <button type="button" class="chip-scroll-btn hidden" data-scroll-target="pos-group-chips" data-scroll-dir="1" aria-label="Scroll right"><span class="material-symbols-rounded">chevron_right</span></button>
+                <button type="button" class="chip-wrap-btn hidden" data-wrap-target="pos-group-wrap" data-i18n-title="wrapChipsTitle" title="Show all groups / Single row" aria-label="Toggle wrap"><span class="material-symbols-rounded">unfold_more</span></button>
+              </div>
+              <div class="chip-bar-wrap hidden" id="pos-subgroup-wrap">
+                <button type="button" class="chip-scroll-btn hidden" data-scroll-target="pos-subgroup-chips" data-scroll-dir="-1" aria-label="Scroll left"><span class="material-symbols-rounded">chevron_left</span></button>
+                <div class="chip-strip" id="pos-subgroup-chips"></div>
+                <button type="button" class="chip-scroll-btn hidden" data-scroll-target="pos-subgroup-chips" data-scroll-dir="1" aria-label="Scroll right"><span class="material-symbols-rounded">chevron_right</span></button>
+                <button type="button" class="chip-wrap-btn hidden" data-wrap-target="pos-subgroup-wrap" data-i18n-title="wrapChipsTitle" title="Show all groups / Single row" aria-label="Toggle wrap"><span class="material-symbols-rounded">unfold_more</span></button>
+              </div>
               <div class="items-grid" id="pos-catalog-grid"></div>
             </div>
 
@@ -351,6 +375,26 @@
                 <button type="button" class="pay-pill" data-pay="UPI" data-i18n="upi">UPI</button>
                 <button type="button" class="pay-pill" data-pay="Card" data-i18n="card">Card</button>
                 <button type="button" class="pay-pill udhaar-pill" data-pay="Udhaar" data-i18n="udhaar">Udhaar</button>
+              </div>
+
+              <div id="pos-partial-box" class="pos-partial-box hidden">
+                <div id="pos-partial-edit-note" class="hidden" style="font-size:0.8rem;font-weight:700;color:var(--md-warn);line-height:1.4;" data-i18n="posPartialEditLockedNote">This bill already has recorded installment payments. Manage further payments via Udhaar Khata / Mark Paid.</div>
+                <div id="pos-partial-fields">
+                  <label for="pos-partial-amt" data-i18n="posPartialLabel">Advance / Partial Payment Received (₹, optional)</label>
+                  <input type="number" id="pos-partial-amt" min="0" step="0.01" value="" data-i18n-placeholder="posPartialPlaceholder" placeholder="0 (full Udhaar)" />
+                  <div id="pos-partial-mode-wrap" class="hidden" style="margin-top:8px;">
+                    <label data-i18n="posPartialModeLabel">Received Via</label>
+                    <div class="pay-pills" style="grid-template-columns:repeat(3,1fr);margin-bottom:0;">
+                      <button type="button" class="pay-pill partial-mode-pill active" data-partial-mode="Cash" data-i18n="cash">Cash</button>
+                      <button type="button" class="pay-pill partial-mode-pill" data-partial-mode="UPI" data-i18n="upi">UPI</button>
+                      <button type="button" class="pay-pill partial-mode-pill" data-partial-mode="Card" data-i18n="card">Card</button>
+                    </div>
+                  </div>
+                  <div id="pos-partial-due-line" class="pos-partial-due-pill">
+                    <span id="pos-partial-due-label" data-i18n="posBalanceDueLabel">Balance Udhaar Due</span>
+                    <span id="pos-partial-due-val">₹0.00</span>
+                  </div>
+                </div>
               </div>
 
               <div id="pos-udhaar-note" class="udhaar-notice-box hidden">
@@ -985,6 +1029,21 @@
     </div>
   </div>
 
+  <!-- MODAL: CUSTOMER UDHAAR KHATA (CREDIT LEDGER) -->
+  <div id="khata-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-head">
+        <h3 class="section-title" data-i18n="khataModalTitle">Customer Udhaar Khata</h3>
+        <button type="button" class="icon-btn" id="close-khata-modal"><span class="material-symbols-rounded">close</span></button>
+      </div>
+      <div class="khata-summary-bar">
+        <span data-i18n="khataTotalDueLabel">Total Pending Udhaar</span>
+        <span id="khata-total-due" style="font-size:1.15rem;">₹0</span>
+      </div>
+      <div id="khata-list"></div>
+    </div>
+  </div>
+
   <!-- MODAL: SETTLE / PARTIAL PAY UDHAAR BILL -->
   <div id="settle-modal" class="modal-backdrop hidden">
     <div class="modal-card" style="max-width:420px;">
@@ -1153,21 +1212,6 @@
         <button type="button" class="btn btn-danger" id="danger-execute-btn" disabled data-i18n="confirmDangerBtn">Permanently Delete</button>
         <button type="button" class="btn btn-outline" id="cancel-danger-modal" data-i18n="cancelBtn">Cancel</button>
       </div>
-    </div>
-  </div>
-
-  <!-- MODAL: CUSTOMER UDHAAR KHATA (CREDIT LEDGER) -->
-  <div id="khata-modal" class="modal-backdrop hidden">
-    <div class="modal-card" style="max-width:560px;">
-      <div class="modal-head">
-        <h3 class="section-title" data-i18n="khataModalTitle">Customer Udhaar Khata</h3>
-        <button type="button" class="icon-btn" id="close-khata-modal"><span class="material-symbols-rounded">close</span></button>
-      </div>
-      <div class="khata-summary-bar">
-        <span data-i18n="khataTotalDueLabel">Total Pending Udhaar</span>
-        <span id="khata-total-due" style="font-size:1.15rem;">₹0</span>
-      </div>
-      <div id="khata-list"></div>
     </div>
   </div>
 

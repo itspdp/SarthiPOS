@@ -1,4 +1,4 @@
-/* SarthiPOS — Google Material 3 Expressive Stylesheet (v11) */
+/* SarthiPOS — Google Material 3 Expressive Stylesheet (v12) */
 :root {
   color-scheme: light;
   --md-primary: #3b5ba9;
@@ -2924,5 +2924,189 @@ body.sheet-open {
     border-radius: 0 !important;
     box-shadow: none !important;
     padding: 2mm !important;
+  }
+}
+
+
+/* =========================================================
+   v12: MODAL LAYERING TIERS, SCROLLABLE + WRAPPABLE CHIP BARS,
+   POS PARTIAL PAYMENT BOX, THERMAL PRINT PAGE MARGIN & SKU TAG
+   ========================================================= */
+
+/* 1. Layered Modal Z-Index Hierarchy (Child modals always paint ABOVE Khata / Item modal) */
+#settle-modal,
+#invoice-modal,
+#scanner-modal {
+  z-index: 75;
+}
+
+/* 2. Always-Scrollable + One-Tap Wrappable Group & Subgroup Chip Bars (Home & POS) */
+.chip-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+
+.chip-bar-wrap .chip-strip {
+  display: flex;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  scroll-behavior: smooth;
+  padding: 4px 2px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--md-outline-variant) transparent;
+}
+
+.chip-bar-wrap .chip-strip::-webkit-scrollbar {
+  display: block;
+  height: 4px;
+}
+
+.chip-bar-wrap .chip-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chip-bar-wrap .chip-strip::-webkit-scrollbar-thumb {
+  background: var(--md-outline-variant);
+  border-radius: 999px;
+}
+
+.chip-bar-wrap.is-wrapped {
+  align-items: flex-start;
+}
+
+.chip-bar-wrap.is-wrapped .chip-strip {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  touch-action: auto;
+  padding-bottom: 6px;
+}
+
+.chip-scroll-btn,
+.chip-wrap-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1.5px solid var(--md-outline-variant);
+  background: var(--md-surface-card);
+  color: var(--md-on-surface);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s var(--spring), background 0.18s, border-color 0.18s;
+}
+
+.chip-scroll-btn:hover,
+.chip-wrap-btn:hover {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: var(--md-primary);
+}
+
+.chip-wrap-btn.active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  border-color: var(--md-primary);
+}
+
+.chip-scroll-btn .material-symbols-rounded,
+.chip-wrap-btn .material-symbols-rounded {
+  font-size: 18px;
+}
+
+/* 3. POS Advance / Partial Payment Box (when Udhaar is selected during billing) */
+.pos-partial-box {
+  background: color-mix(in srgb, var(--md-warn-container) 45%, var(--md-surface-low));
+  border: 1.5px solid color-mix(in srgb, var(--md-warn) 45%, var(--md-outline-variant));
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  margin-bottom: 12px;
+}
+
+.pos-partial-box label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--md-on-surface-variant);
+  margin-bottom: 5px;
+}
+
+.pos-partial-due-pill {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--md-surface-card);
+  border: 1px solid var(--md-outline-variant);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--md-warn);
+}
+
+.pos-partial-due-pill.is-paid {
+  background: var(--md-success-container);
+  color: var(--md-success);
+  border-color: transparent;
+}
+
+/* 4. Compact SKU Mini Tag on Manage Cards */
+.mini-tag.sku-tag {
+  font-family: monospace;
+  font-size: 0.72rem;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+/* 5. Organized Home Report Controls Rows */
+.report-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.report-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 720px) {
+  .report-controls {
+    align-items: flex-start;
+    width: 100%;
+  }
+}
+
+/* 6. Named @page for 58mm / 80mm Thermal Roll Printing (Eliminates 8mm A5 clipping!) */
+@page thermal {
+  margin: 2mm;
+}
+
+@media print {
+  body.print-thermal #print-stage,
+  .invoice-paper.thermal-receipt {
+    page: thermal;
+  }
+  body.print-thermal #print-stage {
+    padding: 0 !important;
+    margin: 0 !important;
   }
 }

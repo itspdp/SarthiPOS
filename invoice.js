@@ -791,7 +791,7 @@ function isAndroidWebView() {
   return /;\s*wv\)/i.test(ua) || /FBAN|FBAV|Instagram|Telegram/i.test(ua);
 }
 
-function openWhatsAppChatUrl(phoneWithCode, textMsg, waPref = "whatsapp") {
+export function openWhatsAppChatUrl(phoneWithCode, textMsg, waPref = "whatsapp") {
   const encoded = encodeURIComponent(textMsg);
   const android = isAndroidDevice();
   const inWebView = isAndroidWebView();
@@ -1338,7 +1338,8 @@ let cachedSharePdf = { key: "", blob: null, file: null, filename: "" };
 export async function shareInvoiceWhatsApp(sale, config, showToast, triggerBtn = null, phoneOverride = "", waPref = "ask") {
   if (triggerBtn) triggerBtn.disabled = true;
   try {
-    const cacheKey = `${sale.id || sale.invoiceNo}|${sale.total}|${sale.paymentMode}|${sale.paidAmount || 0}|${config?.paperSize || "a5"}|${getLang()}`;
+    const itemsSig = (sale.items || []).map((x) => `${x.name}:${x.qty}:${x.lineTotal ?? x.mrp}`).join(",");
+    const cacheKey = `${sale.id || sale.invoiceNo}|${sale.total}|${sale.paymentMode}|${sale.paidAmount || 0}|${sale.dueAmount || 0}|${sale.customerName || ""}|${sale.customerPhone || ""}|${sale.isEdited ? 1 : 0}|${itemsSig}|${config?.shopName || ""}|${config?.address || ""}|${config?.phone || ""}|${config?.paperSize || "a5"}|${getLang()}`;
     let blob, file, filename;
     if (cachedSharePdf.key === cacheKey && cachedSharePdf.file) {
       ({ blob, file, filename } = cachedSharePdf);
@@ -1614,7 +1615,20 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
           richText(s.invoiceNo || "-", { fontSize: 8, bold: true, color: "#111827" }, fontCtx),
           richText(s.displayTime || s.date || "", { fontSize: 7.6, color: "#475569" }, fontCtx),
           richText(s.customerName || lbl("Walk-in", "walkInCustomer"), { fontSize: 8, color: "#1f2937" }, fontCtx),
-          richText(isUd ? lbl("Udhaar", "udhaar") : (s.paymentMode || "Cash"), { fontSize: 8, bold: isUd, color: isUd ? "#9a3412" : "#1f2937" }, fontCtx),
+          richText(
+            isUd
+              ? (() => {
+                  const pArr = Array.isArray(s.partialPayments) ? s.partialPayments : [];
+                  const paidAmt = Math.min(sNet, num(s.paidAmount ?? pArr.reduce((a, p) => a + num(p.amount), 0)));
+                  const remDue = Math.max(0, Math.round((sNet - paidAmt) * 100) / 100);
+                  return paidAmt > 0.005
+                    ? `${lbl("Udhaar", "udhaar")} (${lbl("Due", "dueShortWord")} ₹${remDue.toFixed(0)})`
+                    : lbl("Udhaar", "udhaar");
+                })()
+              : (s.paymentMode || "Cash"),
+            { fontSize: 8, bold: isUd, color: isUd ? "#9a3412" : "#1f2937" },
+            fontCtx
+          ),
           moneyCell(sMrp, { fontSize: 8, color: "#374151", alignment: "right" }, fontCtx),
           sDisc > 0.005
             ? moneyCell(sDisc, { prefix: "-", fontSize: 8, color: "#047857", alignment: "right" }, fontCtx)
@@ -1727,6 +1741,8 @@ export async function downloadDailyReportPDF(reportData, config, showToast, trig
 let afterPrintBound = false;
 export function printInvoice(sale, config) {
   const printStage = document.getElementById("print-stage");
+  const isThermal = config?.paperSize === "58mm" || config?.paperSize === "80mm";
+  document.body.classList.toggle("print-thermal", isThermal);
   printStage.innerHTML = buildInvoiceHTML(sale, config);
 
   if (!afterPrintBound) {
@@ -1734,6 +1750,7 @@ export function printInvoice(sale, config) {
     window.addEventListener("afterprint", () => {
       const stage = document.getElementById("print-stage");
       if (stage) stage.innerHTML = "";
+      document.body.classList.remove("print-thermal");
     });
   }
   window.print();

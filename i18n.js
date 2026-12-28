@@ -285,7 +285,7 @@ export const DICT = {
       "Use + Misc / Service to add one-time charges (like fitting, delivery, or loose items) without adding them to inventory.",
       "Discounts default to Single Discount mode. Unchecking it lets you stack discounts, with an automatic warning.",
       "If any item drops below its Minimum Selling Price after discount, SarthiPOS alerts you before saving.",
-      "Selecting Udhaar marks the bill as Pending Credit — be sure to download or WhatsApp the PDF right away as backup."
+      "Selecting Udhaar lets you optionally record an Advance / Partial Payment right on the bill (Cash/UPI/Card) — only the remaining balance stays in Udhaar Khata."
     ],
     helpTitleManage: "How to Manage Stock & Groups",
     helpBodyManage: [
@@ -475,6 +475,21 @@ export const DICT = {
     toastShareGestureRetry: "PDF is ready! Tap 'Share PDF on WhatsApp' once more to open the share menu.",
     typeEnglishHint: "(Type in English)",
     refreshPeriodBtn: "Refresh",
+    // --- v12: POS Partial Payment, Chip Scroll/Wrap, Offline Sequential, Duplicate SKU ---
+    posPartialLabel: "Advance / Partial Payment Received (₹, optional)",
+    posPartialPlaceholder: "0 (full Udhaar)",
+    posPartialModeLabel: "Received Via",
+    posBalanceDueLabel: "Balance Udhaar Due",
+    posPartialFullNotice: "Full amount received — bill will be saved as Paid.",
+    posPartialEditLockedNote: "This bill already has recorded installment payments. Manage further payments via Udhaar Khata / Mark Paid.",
+    toastPartialExceedsTotal: "Advance payment cannot exceed the Grand Total.",
+    toastSeqOfflineError: "Sequential bill numbers require an internet connection. Reconnect or switch to Smart format in Settings for offline billing.",
+    toastOfflineTxError: "This action needs an internet connection. Please reconnect and try again.",
+    toastDuplicateSkuWarn: "Note: Another item already uses this barcode/SKU.",
+    wrapChipsTitle: "Show all groups / Single row",
+    partialUdhaarStatus: "PARTIAL UDHAAR",
+    dueShortWord: "Due",
+
 
 
 
@@ -764,7 +779,7 @@ export const DICT = {
       "जो सामान स्टॉक में नहीं है (जैसे फिटिंग चार्ज या खुला सामान), उसे '+ खुला / सर्विस' बटन से सीधे बिल में जोड़ें।",
       "डिफ़ॉल्ट रूप से एक सामान पर एक ही छूट लगती है। दोनों छूट साथ लगाने पर ऐप आपको चेतावनी दिखाएगा।",
       "अगर छूट के बाद रेट मिनिमम प्राइस से कम होता है, तो बिल सेव करने से पहले चेतावनी आएगी।",
-      "उधार चुनने पर बिल 'उधार • बाकी' के रूप में सेव होता है — बैकअप के लिए PDF तुरंत डाउनलोड या व्हाट्सएप ज़रूर करें।"
+      "उधार चुनने पर आप बिल बनाते समय ही एडवांस / पार्ट पेमेंट (कैश/UPI/कार्ड) लिख सकते हैं — सिर्फ बाकी बची रकम उधार खाते में जुड़ती है।"
     ],
     helpTitleManage: "स्टॉक और ग्रुप कैसे मैनेज करें",
     helpBodyManage: [
@@ -954,6 +969,21 @@ export const DICT = {
     toastShareGestureRetry: "PDF तैयार है! शेयर मेन्यू खोलने के लिए 'PDF व्हाट्सएप भेजें' पर एक बार फिर टैप करें।",
     typeEnglishHint: "(अंग्रेज़ी में टाइप करें)",
     refreshPeriodBtn: "रिफ्रेश",
+    // --- v12: POS पार्ट पेमेंट, ग्रुप स्क्रॉल/रैप, ऑफलाइन चेतावनी, डुप्लीकेट बारकोड ---
+    posPartialLabel: "अभी मिला एडवांस / पार्ट पेमेंट (₹, वैकल्पिक)",
+    posPartialPlaceholder: "0 (पूरा उधार)",
+    posPartialModeLabel: "पेमेंट किस माध्यम से मिला",
+    posBalanceDueLabel: "बाकी उधार रकम",
+    posPartialFullNotice: "पूरी रकम मिल गई है — यह बिल पेड (Paid) के रूप में सेव होगा।",
+    posPartialEditLockedNote: "इस बिल पर पहले से किस्तें दर्ज हैं। आगे का पेमेंट 'उधार खाता' या 'जमा करें' से जोड़ें।",
+    toastPartialExceedsTotal: "एडवांस रकम कुल बिल से ज़्यादा नहीं हो सकती।",
+    toastSeqOfflineError: "क्रम (Sequential) बिल नंबर के लिए इंटरनेट ज़रूरी है। इंटरनेट जोड़ें या ऑफलाइन बिलिंग के लिए सेटिंग्स में Smart फॉर्मेट चुनें।",
+    toastOfflineTxError: "इस काम के लिए इंटरनेट ज़रूरी है। कृपया इंटरनेट जोड़कर फिर से कोशिश करें।",
+    toastDuplicateSkuWarn: "ध्यान दें: यह बारकोड/SKU पहले से दूसरे सामान पर लगा है।",
+    wrapChipsTitle: "सभी ग्रुप दिखाएं / एक लाइन में",
+    partialUdhaarStatus: "आंशिक उधार",
+    dueShortWord: "बाकी",
+
 
 
 
@@ -1000,6 +1030,13 @@ export function applyTranslations() {
     if (key) {
       const val = t(key);
       if (typeof val === "string") el.textContent = val;
+    }
+  });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-title");
+    if (key) {
+      const val = t(key);
+      if (typeof val === "string") el.title = val;
     }
   });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
